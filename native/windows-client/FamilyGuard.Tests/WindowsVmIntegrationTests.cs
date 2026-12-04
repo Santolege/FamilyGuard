@@ -60,13 +60,19 @@ public sealed class WindowsVmIntegrationTests
             @"C:\Program Files\FamilyGuard\FamilyGuard.Blocker.exe",
             backupFile);
 
+        // The integration VM must have the standard (non-admin) local account created by the setup guide.
+        // Resolve a concrete account SID just like the production service does; never test a broad Users-group rule.
+        var childAccount = $@"{Environment.MachineName}\ChildUser";
+        var childSid = adapter.ResolveChildTargetSid(childAccount);
+        Assert.StartsWith("S-1-5-21-", childSid);
+
         var policy = new PolicyConfig
         {
             RestrictionsEnabled = true,
             EnforcementMode = EnforcementMode.AuditOnly,
             EnableNtfsSecondaryLayer = false,
             EnableExperimentalIfeo = false,
-            MonitoredChildUsername = string.Empty,
+            MonitoredChildUsername = childAccount,
             WeeklySchedule = PolicyEngine.CreateDefaultWeeklySchedule()
         };
 
@@ -96,8 +102,8 @@ public sealed class WindowsVmIntegrationTests
             Assert.Equal(EnforcementMode.AuditOnly, item.EffectiveAppLockerMode);
             Assert.True(item.InSync, item.Detail);
 
-            // 2. Verify via Test-AppLockerPolicy for standard Users group
-            var (decision, raw) = adapter.TestAppLockerPath(dummyExePath, @"BUILTIN\Users");
+            // 2. Verify via Test-AppLockerPolicy for the exact same child account targeted by the Deny rule.
+            var (decision, raw) = adapter.TestAppLockerPath(dummyExePath, childAccount);
             Assert.False(string.Equals(decision, "Error", StringComparison.OrdinalIgnoreCase), $"Test-AppLockerPolicy failed: {raw}");
         }
         finally
