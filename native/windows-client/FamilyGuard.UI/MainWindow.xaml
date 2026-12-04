@@ -1,0 +1,207 @@
+<Window x:Class="FamilyGuard.UI.MainWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="FamilyGuard Client — Windows 10/11"
+        Height="780" Width="1220" MinHeight="640" MinWidth="980"
+        Background="{StaticResource CanvasBg}"
+        Foreground="{StaticResource TextPrimary}"
+        WindowStartupLocation="CenterScreen">
+    <Grid>
+        <Grid.RowDefinitions>
+            <RowDefinition Height="56" />
+            <RowDefinition Height="*" />
+        </Grid.RowDefinitions>
+
+        <!-- Top Bar -->
+        <Border Grid.Row="0" Background="{StaticResource SidebarBg}" BorderBrush="{StaticResource HairlineBorder}" BorderThickness="0,0,0,1" Padding="20,0">
+            <DockPanel LastChildFill="False">
+                <StackPanel Orientation="Horizontal" VerticalAlignment="Center" DockPanel.Dock="Left">
+                    <TextBlock Text="FamilyGuard" FontSize="18" FontWeight="Bold" Foreground="White" VerticalAlignment="Center" />
+                    <TextBlock Text="  ·  Windows Client (.NET 10 LTS)" FontSize="12" Foreground="{StaticResource TextMuted}" VerticalAlignment="Center" />
+                </StackPanel>
+                <StackPanel Orientation="Horizontal" VerticalAlignment="Center" DockPanel.Dock="Right">
+                    <TextBlock x:Name="StatusBannerText" Text="Подключение к службе..." FontSize="12" Foreground="{StaticResource TextMuted}" VerticalAlignment="Center" Margin="0,0,16,0" />
+                    <Button Content="Обновить" Style="{StaticResource SecondaryButton}" Click="OnRefreshClick" />
+                </StackPanel>
+            </DockPanel>
+        </Border>
+
+        <!-- Main 5-Tab Workspace -->
+        <TabControl Grid.Row="1" Background="{StaticResource CanvasBg}" BorderThickness="0" Padding="16">
+            <!-- 1. Главная панель -->
+            <TabItem Header="Главная панель">
+                <ScrollViewer VerticalScrollBarVisibility="Auto">
+                    <StackPanel Margin="4">
+                        <UniformGrid Columns="4" Margin="0,0,0,16">
+                            <Border Background="{StaticResource SurfaceBg}" BorderBrush="{StaticResource HairlineBorder}" BorderThickness="1" CornerRadius="8" Padding="16" Margin="0,0,12,0">
+                                <StackPanel>
+                                    <TextBlock Text="Служба FamilyGuard" FontSize="12" Foreground="{StaticResource TextMuted}" />
+                                    <TextBlock x:Name="KpiServiceStatus" Text="—" FontSize="18" FontWeight="Bold" Margin="0,6,0,4" />
+                                    <TextBlock x:Name="KpiRestrictionsStatus" Text="—" FontSize="12" Foreground="{StaticResource TextMuted}" />
+                                </StackPanel>
+                            </Border>
+                            <Border Background="{StaticResource SurfaceBg}" BorderBrush="{StaticResource HairlineBorder}" BorderThickness="1" CornerRadius="8" Padding="16" Margin="0,0,12,0">
+                                <StackPanel>
+                                    <TextBlock Text="Обнаружено приложений" FontSize="12" Foreground="{StaticResource TextMuted}" />
+                                    <TextBlock x:Name="KpiDetectedCount" Text="0" FontSize="24" FontWeight="Bold" Margin="0,6,0,0" />
+                                </StackPanel>
+                            </Border>
+                            <Border Background="{StaticResource SurfaceBg}" BorderBrush="{StaticResource HairlineBorder}" BorderThickness="1" CornerRadius="8" Padding="16" Margin="0,0,12,0">
+                                <StackPanel>
+                                    <TextBlock Text="Разрешено (белый список)" FontSize="12" Foreground="{StaticResource TextMuted}" />
+                                    <TextBlock x:Name="KpiAllowedCount" Text="0" FontSize="24" FontWeight="Bold" Foreground="{StaticResource StatusGreen}" Margin="0,6,0,0" />
+                                </StackPanel>
+                            </Border>
+                            <Border Background="{StaticResource SurfaceBg}" BorderBrush="{StaticResource HairlineBorder}" BorderThickness="1" CornerRadius="8" Padding="16">
+                                <StackPanel>
+                                    <TextBlock Text="Запрещено (чёрный список)" FontSize="12" Foreground="{StaticResource TextMuted}" />
+                                    <TextBlock x:Name="KpiBlockedCount" Text="0" FontSize="24" FontWeight="Bold" Foreground="{StaticResource StatusRed}" Margin="0,6,0,0" />
+                                </StackPanel>
+                            </Border>
+                        </UniformGrid>
+
+                        <StackPanel Orientation="Horizontal" Margin="0,0,0,16">
+                            <Button x:Name="ToggleRestrictionsBtn" Content="Переключить режим ограничений" Style="{StaticResource PrimaryButton}" Click="OnToggleRestrictionsClick" Margin="0,0,10,0" />
+                            <Button Content="Сканировать установленные игры" Style="{StaticResource SecondaryButton}" Click="OnRescanAppsClick" Margin="0,0,10,0" />
+                            <Button Content="Проверить системные блокировки" Style="{StaticResource SecondaryButton}" Click="OnVerifyEnforcementClick" />
+                        </StackPanel>
+
+                        <TextBlock Text="Последние события" FontSize="15" FontWeight="SemiBold" Margin="0,0,0,8" />
+                        <DataGrid x:Name="DashboardEventsGrid" AutoGenerateColumns="False" IsReadOnly="True" Height="380"
+                                  Background="{StaticResource SurfaceBg}" Foreground="{StaticResource TextPrimary}"
+                                  RowBackground="#111827" AlternatingRowBackground="#0E1525"
+                                  BorderBrush="{StaticResource HairlineBorder}" GridLinesVisibility="Horizontal">
+                            <DataGrid.Columns>
+                                <DataGridTextColumn Header="Время" Binding="{Binding OccurredAt, StringFormat=HH:mm:ss dd.MM}" Width="125" />
+                                <DataGridTextColumn Header="Приложение" Binding="{Binding TargetName}" Width="200" />
+                                <DataGridTextColumn Header="Тип" Binding="{Binding Category}" Width="95" />
+                                <DataGridTextColumn Header="Результат" Binding="{Binding Decision}" Width="100" />
+                                <DataGridTextColumn Header="Причина" Binding="{Binding ReasonDetail}" Width="*" />
+                            </DataGrid.Columns>
+                        </DataGrid>
+                    </StackPanel>
+                </ScrollViewer>
+            </TabItem>
+
+            <!-- 2. Список приложений -->
+            <TabItem Header="Список приложений">
+                <DockPanel Margin="4">
+                    <StackPanel DockPanel.Dock="Top" Orientation="Horizontal" Margin="0,0,0,12">
+                        <TextBox x:Name="AppSearchBox" Width="260" Padding="8,6" Background="#0D131F" Foreground="White"
+                                 BorderBrush="#263248" TextChanged="OnAppFilterChanged" Margin="0,0,10,0" />
+                        <ComboBox x:Name="AppModeFilterBox" Width="160" SelectionChanged="OnAppFilterChanged" Margin="0,0,10,0">
+                            <ComboBoxItem Content="Все" IsSelected="True" />
+                            <ComboBoxItem Content="Whitelist" />
+                            <ComboBoxItem Content="Blacklist" />
+                            <ComboBoxItem Content="Schedule" />
+                            <ComboBoxItem Content="AutomationMonitored" />
+                        </ComboBox>
+                        <Button Content="Выбрать EXE-файл..." Style="{StaticResource PrimaryButton}" Click="OnAddExeClick" Margin="0,0,8,0" />
+                        <Button Content="В чёрный список" Style="{StaticResource SecondaryButton}" Click="OnSetSelectedBlacklistClick" Margin="0,0,8,0" />
+                        <Button Content="В белый список" Style="{StaticResource SecondaryButton}" Click="OnSetSelectedWhitelistClick" Margin="0,0,8,0" />
+                        <Button Content="По расписанию" Style="{StaticResource SecondaryButton}" Click="OnSetSelectedScheduleClick" Margin="0,0,8,0" />
+                        <Button Content="Удалить" Style="{StaticResource SecondaryButton}" Click="OnDeleteSelectedAppClick" />
+                    </StackPanel>
+
+                    <DataGrid x:Name="AppsGrid" AutoGenerateColumns="False" IsReadOnly="True" SelectionMode="Single"
+                              Background="{StaticResource SurfaceBg}" Foreground="{StaticResource TextPrimary}"
+                              RowBackground="#111827" AlternatingRowBackground="#0E1525"
+                              BorderBrush="{StaticResource HairlineBorder}" GridLinesVisibility="Horizontal">
+                        <DataGrid.Columns>
+                            <DataGridTextColumn Header="Название" Binding="{Binding Name}" Width="190" />
+                            <DataGridTextColumn Header="EXE" Binding="{Binding ExecutableName}" Width="150" />
+                            <DataGridTextColumn Header="Статус" Binding="{Binding RuleMode}" Width="140" />
+                            <DataGridTextColumn Header="Путь к файлу" Binding="{Binding ExecutablePath}" Width="*" />
+                        </DataGrid.Columns>
+                    </DataGrid>
+                </DockPanel>
+            </TabItem>
+
+            <!-- 3. Расписание -->
+            <TabItem Header="Расписание">
+                <StackPanel Margin="4" MaxWidth="680" HorizontalAlignment="Left">
+                    <TextBlock Text="Настройка разрешённого времени и суточного лимита" FontSize="16" FontWeight="SemiBold" Margin="0,0,0,12" />
+
+                    <Border Background="{StaticResource SurfaceBg}" BorderBrush="{StaticResource HairlineBorder}" BorderThickness="1" CornerRadius="8" Padding="18">
+                        <StackPanel>
+                            <TextBlock Text="Пн–Пт (разрешённый интервал, ЧЧ:ММ):" Foreground="{StaticResource TextMuted}" FontSize="12" />
+                            <StackPanel Orientation="Horizontal" Margin="0,6,0,14">
+                                <TextBox x:Name="WeekdayStartBox" Width="110" Padding="8,6" Text="15:00" Background="#0B0F17" Foreground="White" BorderBrush="#263248" Margin="0,0,10,0" />
+                                <TextBlock Text="—" VerticalAlignment="Center" Margin="0,0,10,0" />
+                                <TextBox x:Name="WeekdayEndBox" Width="110" Padding="8,6" Text="22:00" Background="#0B0F17" Foreground="White" BorderBrush="#263248" />
+                            </StackPanel>
+
+                            <TextBlock Text="Сб–Вс (разрешённый интервал, ЧЧ:ММ):" Foreground="{StaticResource TextMuted}" FontSize="12" />
+                            <StackPanel Orientation="Horizontal" Margin="0,6,0,14">
+                                <TextBox x:Name="WeekendStartBox" Width="110" Padding="8,6" Text="10:00" Background="#0B0F17" Foreground="White" BorderBrush="#263248" Margin="0,0,10,0" />
+                                <TextBlock Text="—" VerticalAlignment="Center" Margin="0,0,10,0" />
+                                <TextBox x:Name="WeekendEndBox" Width="110" Padding="8,6" Text="21:00" Background="#0B0F17" Foreground="White" BorderBrush="#263248" />
+                            </StackPanel>
+
+                            <TextBlock Text="Общий суточный лимит игр (минуты):" Foreground="{StaticResource TextMuted}" FontSize="12" />
+                            <TextBox x:Name="DailyQuotaBox" Width="140" HorizontalAlignment="Left" Padding="8,6" Text="120" Background="#0B0F17" Foreground="White" BorderBrush="#263248" Margin="0,6,0,14" />
+
+                            <TextBlock Text="Стандартная учётная запись ребёнка Windows (для NTFS Execute-Deny ACL, например .\ChildUser):" Foreground="{StaticResource TextMuted}" FontSize="12" />
+                            <TextBox x:Name="ChildAccountBox" Width="320" HorizontalAlignment="Left" Padding="8,6" Background="#0B0F17" Foreground="White" BorderBrush="#263248" Margin="0,6,0,16" />
+
+                            <Button Content="Сохранить расписание и применить правила" Style="{StaticResource PrimaryButton}" HorizontalAlignment="Left" Click="OnSaveScheduleClick" />
+                        </StackPanel>
+                    </Border>
+                </StackPanel>
+            </TabItem>
+
+            <!-- 4. Журнал событий -->
+            <TabItem Header="Журнал событий">
+                <DockPanel Margin="4">
+                    <TextBlock DockPanel.Dock="Top" Text="Полный локальный журнал событий SQLite (включая офлайн-очередь синхронизации)" FontSize="13" Foreground="{StaticResource TextMuted}" Margin="0,0,0,10" />
+                    <DataGrid x:Name="FullEventsGrid" AutoGenerateColumns="False" IsReadOnly="True"
+                              Background="{StaticResource SurfaceBg}" Foreground="{StaticResource TextPrimary}"
+                              RowBackground="#111827" AlternatingRowBackground="#0E1525"
+                              BorderBrush="{StaticResource HairlineBorder}" GridLinesVisibility="Horizontal">
+                        <DataGrid.Columns>
+                            <DataGridTextColumn Header="Время" Binding="{Binding OccurredAt, StringFormat=yyyy-MM-dd HH:mm:ss}" Width="150" />
+                            <DataGridTextColumn Header="Приложение" Binding="{Binding TargetName}" Width="180" />
+                            <DataGridTextColumn Header="Тип" Binding="{Binding Category}" Width="90" />
+                            <DataGridTextColumn Header="Результат" Binding="{Binding Decision}" Width="90" />
+                            <DataGridTextColumn Header="Код причины" Binding="{Binding ReasonCode}" Width="180" />
+                            <DataGridTextColumn Header="Синхронизация" Binding="{Binding SyncState}" Width="120" />
+                            <DataGridTextColumn Header="Подробности" Binding="{Binding ReasonDetail}" Width="*" />
+                        </DataGrid.Columns>
+                    </DataGrid>
+                </DockPanel>
+            </TabItem>
+
+            <!-- 5. Система -->
+            <TabItem Header="Система">
+                <StackPanel Margin="4">
+                    <Border Background="{StaticResource SurfaceBg}" BorderBrush="{StaticResource HairlineBorder}" BorderThickness="1" CornerRadius="8" Padding="18" Margin="0,0,0,16">
+                        <StackPanel>
+                            <TextBlock Text="Состояние локальной системы FamilyGuard" FontSize="15" FontWeight="SemiBold" Margin="0,0,0,10" />
+                            <TextBlock x:Name="SysServiceLine" Margin="0,2" />
+                            <TextBlock x:Name="SysDbLine" Margin="0,2" />
+                            <TextBlock x:Name="SysSyncLine" Margin="0,2" />
+                            <TextBlock x:Name="SysVersionLine" Margin="0,2" />
+                            <TextBlock x:Name="SysEnforcementLine" Margin="0,2" />
+                            <TextBlock x:Name="SysIntegrityLine" Margin="0,2" />
+                        </StackPanel>
+                    </Border>
+
+                    <TextBlock Text="Фактическая проверка системных ограничений (HKLM IFEO + NTFS Execute ACL)" FontSize="14" FontWeight="SemiBold" Margin="0,0,0,8" />
+                    <DataGrid x:Name="EnforcementAuditGrid" AutoGenerateColumns="False" IsReadOnly="True" Height="320"
+                              Background="{StaticResource SurfaceBg}" Foreground="{StaticResource TextPrimary}"
+                              RowBackground="#111827" AlternatingRowBackground="#0E1525"
+                              BorderBrush="{StaticResource HairlineBorder}" GridLinesVisibility="Horizontal">
+                        <DataGrid.Columns>
+                            <DataGridTextColumn Header="EXE" Binding="{Binding ExecutableName}" Width="150" />
+                            <DataGridTextColumn Header="Должен быть заблокирован" Binding="{Binding ExpectedBlocked}" Width="155" />
+                            <DataGridTextColumn Header="IFEO активен" Binding="{Binding IfeoActive}" Width="105" />
+                            <DataGridTextColumn Header="NTFS Deny" Binding="{Binding NtfsDenyActive}" Width="95" />
+                            <DataGridTextColumn Header="Соответствие" Binding="{Binding InSync}" Width="105" />
+                            <DataGridTextColumn Header="Статус проверки" Binding="{Binding Detail}" Width="*" />
+                        </DataGrid.Columns>
+                    </DataGrid>
+                </StackPanel>
+            </TabItem>
+        </TabControl>
+    </Grid>
+</Window>

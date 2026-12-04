@@ -1,0 +1,65 @@
+syntax = "proto3";
+
+package familyguard.v1;
+
+option csharp_namespace = "FamilyGuard.Protocol.V1";
+option java_package = "com.familyguard.protocol.v1";
+
+// All peer-to-peer traffic runs over TLS 1.3 with mutual certificate pinning (mTLS)
+// over LAN (discovered via mDNS _familyguard._tcp.local) or a user-managed WireGuard VPN tunnel.
+// Every remote management command ALSO carries an application-layer Ed25519 signature + nonce.
+
+message SignedCommandEnvelope {
+  string command_id = 1;
+  string issuer_device_id = 2;
+  string target_device_id = 3;
+  string action = 4;            // e.g. SET_RESTRICTIONS, UPSERT_APP_RULE, TEMP_UNLOCK, UPDATE_SCHEDULE
+  bytes canonical_payload = 5;  // Canonical UTF-8 JSON payload
+  string issued_at_iso = 6;
+  string nonce = 7;             // Single-use 128-bit hex nonce for anti-replay
+  bytes ed25519_signature = 8;  // 64-byte signature over canonical header + payload
+}
+
+message CommandAck {
+  string command_id = 1;
+  bool accepted = 2;
+  string error_code = 3;
+  int32 new_policy_version = 4;
+  string applied_at_iso = 5;
+}
+
+message GuardEventRecord {
+  string event_id = 1;          // UUIDv4 idempotency key
+  string device_id = 2;
+  string category = 3;          // process | website | suspicious | security | admin
+  string target_name = 4;
+  string target_path_or_domain = 5; // Domain only for websites; never paths/queries
+  string browser = 6;
+  string occurred_at_iso = 7;
+  string decision = 8;          // allowed | blocked
+  string reason_code = 9;
+  string reason_detail = 10;
+  string severity = 11;         // info | warning | critical
+}
+
+message EventBatchPush {
+  string batch_id = 1;
+  string source_device_id = 2;
+  string sent_at_iso = 3;
+  repeated GuardEventRecord events = 4;
+}
+
+message EventBatchAck {
+  string batch_id = 1;
+  string receiver_device_id = 2;
+  repeated string acked_event_ids = 3;
+  repeated string duplicate_event_ids = 4;
+  string acked_at_iso = 5;
+}
+
+message OfflineLicenseEnvelope {
+  int32 format_version = 1;
+  string algorithm = 2;         // "Ed25519"
+  bytes canonical_license_json = 3;
+  bytes ed25519_signature = 4;
+}

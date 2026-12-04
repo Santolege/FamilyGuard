@@ -1,0 +1,6 @@
+{
+  "name": "FamilyGuard",
+  "description": "Кроссплатформенная Local-First система родительского контроля для Windows 10/11, Android и iOS с локальной SQLite, шифрованием Ed25519 и офлайн-лицензированием.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
