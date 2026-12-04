@@ -1,0 +1,32 @@
+name: FamilyGuard Parent iOS
+on:
+  push:
+    branches: [familyguard-audit-fixes, main]
+    paths:
+      - native/parent-mobile/**
+      - native/parent-shared/**
+      - .github/workflows/parent-ios.yml
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  simulator:
+    runs-on: macos-26
+    timeout-minutes: 35
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_26.0.1.app/Contents/Developer
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 10.0.404
+      - name: Install iOS build tools
+        run: dotnet workload install maui-ios --skip-manifest-update
+      - name: Build iPhone simulator application
+        run: dotnet build native/parent-mobile/FamilyGuard.Parent.csproj -c Debug -f net10.0-ios -r iossimulator-arm64
+      - name: Archive simulator application
+        run: ditto -c -k --keepParent native/parent-mobile/bin/Debug/net10.0-ios/iossimulator-arm64/FamilyGuard.Parent.app FamilyGuard-Parent-iOS-Simulator.zip
+      - uses: actions/upload-artifact@v4
+        with:
+          name: FamilyGuard-Parent-iOS-Simulator
+          path: FamilyGuard-Parent-iOS-Simulator.zip
