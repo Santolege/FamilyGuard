@@ -198,10 +198,10 @@ public sealed class NamedPipeIpcServer : BackgroundService
             {
                 var updated = TryDeserialize<PolicyConfig>(req.PayloadJson);
                 if (updated is null) return new IpcResponse(false, "Invalid PolicyConfig payload.");
-                if (updated.EnableNtfsSecondaryLayer)
+                if (updated.EnableNtfsSecondaryLayer || updated.EnableExperimentalIfeo)
                 {
                     return new IpcResponse(false,
-                        "NTFS secondary enforcement is temporarily disabled until FamilyGuard can preserve and restore exact pre-existing file ACLs.");
+                        "NTFS secondary enforcement and experimental IFEO are disabled in this release. Only the audited Windows AppLocker mechanism is available.");
                 }
 
                 var saved = _repo.SavePolicy(updated);
@@ -215,10 +215,10 @@ public sealed class NamedPipeIpcServer : BackgroundService
             {
                 var dto = TryDeserialize<SetEnforcementModeDto>(req.PayloadJson);
                 if (dto is null) return new IpcResponse(false, "Invalid SetEnforcementModeDto payload.");
-                if (dto.EnableNtfsSecondaryLayer)
+                if (dto.EnableNtfsSecondaryLayer || dto.EnableExperimentalIfeo)
                 {
                     return new IpcResponse(false,
-                        "NTFS secondary enforcement is temporarily disabled until FamilyGuard can preserve and restore exact pre-existing file ACLs.");
+                        "NTFS secondary enforcement and experimental IFEO are disabled in this release. Only the audited Windows AppLocker mechanism is available.");
                 }
 
                 var current = _repo.GetPolicy();
