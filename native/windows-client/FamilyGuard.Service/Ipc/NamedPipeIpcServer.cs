@@ -198,6 +198,11 @@ public sealed class NamedPipeIpcServer : BackgroundService
             {
                 var updated = TryDeserialize<PolicyConfig>(req.PayloadJson);
                 if (updated is null) return new IpcResponse(false, "Invalid PolicyConfig payload.");
+                if (updated.EnableNtfsSecondaryLayer)
+                {
+                    return new IpcResponse(false,
+                        "NTFS secondary enforcement is temporarily disabled until FamilyGuard can preserve and restore exact pre-existing file ACLs.");
+                }
 
                 var saved = _repo.SavePolicy(updated);
                 _etwMonitor.InvalidatePolicyCache();
@@ -210,6 +215,11 @@ public sealed class NamedPipeIpcServer : BackgroundService
             {
                 var dto = TryDeserialize<SetEnforcementModeDto>(req.PayloadJson);
                 if (dto is null) return new IpcResponse(false, "Invalid SetEnforcementModeDto payload.");
+                if (dto.EnableNtfsSecondaryLayer)
+                {
+                    return new IpcResponse(false,
+                        "NTFS secondary enforcement is temporarily disabled until FamilyGuard can preserve and restore exact pre-existing file ACLs.");
+                }
 
                 var current = _repo.GetPolicy();
                 var saved = _repo.SavePolicy(current with
@@ -245,11 +255,8 @@ public sealed class NamedPipeIpcServer : BackgroundService
                 {
                     var policy = _repo.GetPolicy();
                     _repo.DeleteAppRule(appId);
-                    // Clean optional/experimental layers for the deleted app, then re-reconcile AppLocker policy
-                    if (!string.IsNullOrWhiteSpace(policy.MonitoredChildUsername))
-                    {
-                        _adapter.RemoveNtfsExecuteDeny(existing.ExecutablePath, policy.MonitoredChildUsername);
-                    }
+                    // Remove only the explicitly marked experimental IFEO value, then re-reconcile AppLocker.
+                    // Do not remove generic NTFS Deny ACEs whose original ownership cannot be proven.
                     _adapter.RemoveExperimentalIfeoDebugger(existing.ExecutableName);
                     _etwMonitor.InvalidatePolicyCache();
                     _enforcement.ReconcileAllRules(policy, _repo.GetAllAppRules(), DateTimeOffset.Now, actor: clientUser, forceReapply: true);
