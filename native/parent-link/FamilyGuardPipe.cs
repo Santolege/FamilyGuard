@@ -15,7 +15,7 @@ internal sealed class FamilyGuardPipe {
         await pipe.ConnectAsync(4000, timeout.Token);
         var utf8 = new UTF8Encoding(false);
         using var writer = new StreamWriter(pipe, utf8, leaveOpen:true) { AutoFlush = true };
-        using var reader = new StreamReader(pipe, utf8);
+        using var reader = new StreamReader(pipe, utf8, leaveOpen:true);
         var request = new JsonObject { ["command"] = command, ["payloadJson"] = value?.ToJsonString() };
         await writer.WriteLineAsync(request.ToJsonString().AsMemory(), timeout.Token);
         var line = await reader.ReadLineAsync(timeout.Token);
@@ -39,3 +39,4 @@ internal sealed class FamilyGuardPipe {
             (int)policy["dailyGamingQuotaMinutes"]!, (int)policy["version"]!, apps, events);
     }
 }
+

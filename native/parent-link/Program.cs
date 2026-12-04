@@ -50,7 +50,11 @@ app.Use(async (ctx, next) => {
     if (ctx.Request.Headers.ContainsKey("Origin")) { ctx.Response.StatusCode = 403; return; }
     try { await next(); }
     catch (Exception ex) when (ex is IOException or TimeoutException or UnauthorizedAccessException or OperationCanceledException) {
+        Console.Error.WriteLine($"FamilyGuard IPC: {ex.GetType().Name}");
         if (!ctx.Response.HasStarted && !ctx.RequestAborted.IsCancellationRequested) ctx.Response.StatusCode = 503;
+    } catch (Exception ex) {
+        Console.Error.WriteLine($"{ex.GetType().Name}: {ex.Message}\n{ex.StackTrace}");
+        if (!ctx.Response.HasStarted) ctx.Response.StatusCode = 500;
     }
 });
 app.MapGet("/v1/state", async (CancellationToken ct) =>
