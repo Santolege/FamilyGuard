@@ -1,0 +1,56 @@
+name: Windows client CI
+
+on:
+  push:
+    paths:
+      - "native/windows-client/**"
+      - ".github/workflows/windows-client-ci.yml"
+  pull_request:
+    paths:
+      - "native/windows-client/**"
+      - ".github/workflows/windows-client-ci.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-test:
+    name: Build and test Windows client
+    runs-on: windows-latest
+    timeout-minutes: 30
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up .NET 10
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "10.0.x"
+
+      - name: Show SDK information
+        run: dotnet --info
+
+      - name: Restore
+        run: dotnet restore native/windows-client/FamilyGuard.Windows.sln
+
+      - name: Build Release
+        run: dotnet build native/windows-client/FamilyGuard.Windows.sln --configuration Release --no-restore
+
+      - name: Run unit tests (VM-only AppLocker tests excluded)
+        run: dotnet test native/windows-client/FamilyGuard.Windows.sln --configuration Release --no-build --filter "Category!=WindowsVM"
+
+      - name: Publish Windows service (unsigned test artifact)
+        run: dotnet publish native/windows-client/FamilyGuard.Service/FamilyGuard.Service.csproj --configuration Release --runtime win-x64 --self-contained true -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true --output artifacts/win-x64/service
+
+      - name: Publish Windows UI (unsigned test artifact)
+        run: dotnet publish native/windows-client/FamilyGuard.UI/FamilyGuard.UI.csproj --configuration Release --runtime win-x64 --self-contained true -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true --output artifacts/win-x64/ui
+
+      - name: Upload unsigned Windows test build
+        uses: actions/upload-artifact@v4
+        with:
+          name: FamilyGuard-Windows-x64-unsigned
+          path: artifacts/win-x64/
+          if-no-files-found: error
+          retention-days: 14
