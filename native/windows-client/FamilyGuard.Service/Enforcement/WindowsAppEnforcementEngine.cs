@@ -514,6 +514,7 @@ public sealed class WindowsAppEnforcementEngine
 {
     public const string AdministratorsSid = "S-1-5-32-544";
     public const string EveryoneSid = "S-1-1-0";
+    public const string AuthenticatedUsersSid = "S-1-5-11";
     public const string EmptyAppLockerPolicyXml = "<AppLockerPolicy Version=\"1\" />";
 
     private readonly IWindowsEnforcementAdapter _adapter;
