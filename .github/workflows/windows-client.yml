@@ -1,0 +1,73 @@
+name: FamilyGuard Windows Client CI
+
+on:
+  push:
+    branches:
+      - main
+      - familyguard-audit-fixes
+  pull_request:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  windows-build-test:
+    name: Build, test and package Windows Client
+    runs-on: windows-latest
+    timeout-minutes: 30
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup .NET 10 SDK
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 10.0.x
+
+      - name: Show SDK information
+        run: dotnet --info
+
+      - name: Restore solution
+        run: dotnet restore .\native\windows-client\FamilyGuard.Windows.sln
+
+      - name: Build solution
+        run: dotnet build .\native\windows-client\FamilyGuard.Windows.sln --configuration Release --no-restore
+
+      - name: Run unit tests (Windows VM tests remain opt-in)
+        run: dotnet test .\native\windows-client\FamilyGuard.Windows.sln --configuration Release --no-build --filter "Category!=WindowsVM" --logger "trx;LogFileName=FamilyGuard.Tests.trx"
+
+      - name: Validate PowerShell installer syntax
+        shell: pwsh
+        run: |
+          $files = @(
+            ".\native\windows-client\scripts\install-service.ps1",
+            ".\native\windows-client\scripts\uninstall-service.ps1"
+          )
+          foreach ($file in $files) {
+            $tokens = $null
+            $errors = $null
+            [System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path $file), [ref]$tokens, [ref]$errors) | Out-Null
+            if ($errors.Count -gt 0) {
+              $errors | ForEach-Object { Write-Error $_.Message }
+              throw "PowerShell syntax validation failed: $file"
+            }
+            Write-Host "PowerShell syntax OK: $file"
+          }
+
+      - name: Publish Windows Service
+        run: dotnet publish .\native\windows-client\FamilyGuard.Service\FamilyGuard.Service.csproj --configuration Release --runtime win-x64 --self-contained true --output .\artifacts\windows\service
+
+      - name: Publish WPF UI
+        run: dotnet publish .\native\windows-client\FamilyGuard.UI\FamilyGuard.UI.csproj --configuration Release --runtime win-x64 --self-contained true --output .\artifacts\windows\ui
+
+      - name: Upload Windows build artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: FamilyGuard-Windows-${{ github.sha }}
+          path: artifacts/windows/
+          if-no-files-found: error
+          retention-days: 14
