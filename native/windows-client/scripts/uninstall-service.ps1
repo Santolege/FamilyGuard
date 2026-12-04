@@ -1,8 +1,11 @@
 #Requires -RunAsAdministrator
 <#
 .SYNOPSIS
-    Cleanly uninstalls FamilyGuardService, restores the exact pre-FamilyGuard Windows AppLocker baseline,
-    and removes any optional NTFS Execute-Deny or experimental IFEO entries.
+    Safely uninstalls FamilyGuard after restoring the exact pre-install AppLocker baseline.
+.DESCRIPTION
+    Refuses to remove FamilyGuard or clear AppLocker if the protected baseline backup is missing or invalid.
+    Restores the original AppIDSvc startup state when recorded by the installer.
+    Does not remove generic NTFS Deny ACEs because ownership cannot be proven without per-file ACL snapshots.
 #>
 
 param(
@@ -14,50 +17,108 @@ param(
 
 $ErrorActionPreference = "Stop"
 
-Write-Host "[1/4] Stopping and removing Windows Service '$ServiceName'..." -ForegroundColor Cyan
+$baselinePath = Join-Path $DataDir "applocker-baseline-backup.xml"
+$serviceBaselinePath = Join-Path $DataDir "appidsvc-baseline.json"
+
+# Preflight before stopping the service or changing Windows configuration.
+if (-not (Test-Path -LiteralPath $baselinePath)) {
+    throw "SAFE ABORT: AppLocker baseline backup is missing ($baselinePath). FamilyGuard was not removed and no Windows policy was changed."
+}
+try {
+    [xml]$baselineXml = Get-Content -LiteralPath $baselinePath -Raw
+} catch {
+    throw "SAFE ABORT: AppLocker baseline backup cannot be parsed: $($_.Exception.Message)"
+}
+if ($baselineXml.DocumentElement.LocalName -ne "AppLockerPolicy") {
+    throw "SAFE ABORT: AppLocker backup is not an AppLockerPolicy document. No changes were made."
+}
+
+Write-Host "[1/5] Stopping FamilyGuard service..." -ForegroundColor Cyan
 $svc = Get-Service -Name $ServiceName -ErrorAction SilentlyContinue
+if ($svc -and $svc.Status -ne "Stopped") {
+    Stop-Service -Name $ServiceName -Force -ErrorAction Stop
+}
+
+Write-Host "[2/5] Restoring the exact pre-FamilyGuard AppLocker policy..." -ForegroundColor Cyan
+try {
+    Import-Module AppLocker -ErrorAction Stop
+    Set-AppLockerPolicy -XmlPolicy $baselinePath -ErrorAction Stop
+
+    $restoredXml = Get-AppLockerPolicy -Local -Xml -ErrorAction Stop
+    if ([string]::IsNullOrWhiteSpace($restoredXml)) {
+        throw "Windows returned an empty local policy after restore."
+    }
+    [xml]$verifiedRestore = $restoredXml
+    if ($verifiedRestore.DocumentElement.LocalName -ne "AppLockerPolicy") {
+        throw "Windows did not return a valid AppLockerPolicy after restore."
+    }
+    Write-Host "  Original AppLocker baseline restored and read back successfully." -ForegroundColor Green
+} catch {
+    # Re-enable the service so an interrupted uninstall does not leave FamilyGuard stopped silently.
+    if ($svc) {
+        try { Start-Service -Name $ServiceName -ErrorAction Stop } catch {
+            Write-Warning "FamilyGuard service could not be restarted after restore failure: $($_.Exception.Message)"
+        }
+    }
+    throw "RESTORE FAILED. FamilyGuard binaries and baseline backup were preserved. Resolve the policy restore issue before retrying. Details: $($_.Exception.Message)"
+}
+
+Write-Host "[3/5] Restoring original AppIDSvc startup state..." -ForegroundColor Cyan
+if (Test-Path -LiteralPath $serviceBaselinePath) {
+    $serviceBaseline = Get-Content -LiteralPath $serviceBaselinePath -Raw | ConvertFrom-Json
+    $startMode = [string]$serviceBaseline.StartMode
+    $scStart = switch -Regex ($startMode) {
+        "^Auto$" { "auto"; break }
+        "^Manual$" { "demand"; break }
+        "^Disabled$" { "disabled"; break }
+        default { $null }
+    }
+
+    if ($scStart) {
+        & sc.exe config appidsvc start= $scStart | Out-Null
+        if ($LASTEXITCODE -ne 0) {
+            throw "Could not restore AppIDSvc startup mode '$startMode'. FamilyGuard remains installed but stopped."
+        }
+    } else {
+        Write-Warning "Unrecognized original AppIDSvc StartMode '$startMode'; leaving its startup type unchanged."
+    }
+
+    if ([string]$serviceBaseline.State -eq "Running") {
+        Start-Service -Name AppIDSvc -ErrorAction SilentlyContinue
+    } else {
+        Stop-Service -Name AppIDSvc -Force -ErrorAction SilentlyContinue
+    }
+} else {
+    Write-Warning "No AppIDSvc baseline was recorded (older installation). Its startup configuration was left unchanged."
+}
+
+Write-Host "[4/5] Removing FamilyGuard service..." -ForegroundColor Cyan
 if ($svc) {
-    if ($svc.Status -ne "Stopped") { Stop-Service -Name $ServiceName -Force }
-    sc.exe delete $ServiceName | Out-Null
+    & sc.exe delete $ServiceName | Out-Null
+    if ($LASTEXITCODE -ne 0) {
+        throw "Could not delete service '$ServiceName'. Application binaries and baseline backup were preserved."
+    }
     Start-Sleep -Seconds 2
 }
 
-Write-Host "[2/4] Restoring pre-FamilyGuard Windows AppLocker policy..." -ForegroundColor Cyan
-try {
-    Import-Module AppLocker -ErrorAction Stop
-    $baselinePath = Join-Path $DataDir "applocker-baseline-backup.xml"
-    if (Test-Path $baselinePath) {
-        Set-AppLockerPolicy -XmlPolicy $baselinePath
-        Write-Host "  Restored AppLocker baseline from $baselinePath" -ForegroundColor Green
-    } else {
-        $clearFile = Join-Path $env:TEMP "fg-clear-applocker.xml"
-        Set-Content -Path $clearFile -Value '<AppLockerPolicy Version="1" />' -Encoding UTF8
-        Set-AppLockerPolicy -XmlPolicy $clearFile
-        Remove-Item -Path $clearFile -Force -ErrorAction SilentlyContinue
-        Write-Host "  Cleared local AppLocker policy to empty default." -ForegroundColor Green
-    }
-} catch {
-    Write-Warning "Could not restore AppLocker policy automatically: $($_.Exception.Message)"
-}
-
-Write-Host "[3/4] Cleaning any experimental IFEO entries (if ever enabled)..." -ForegroundColor Cyan
+Write-Host "[5/5] Cleaning explicitly marked experimental IFEO entries and installed binaries..." -ForegroundColor Cyan
 $ifeoRoot = "HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Image File Execution Options"
 Get-ChildItem -Path $ifeoRoot -ErrorAction SilentlyContinue | ForEach-Object {
     $managed = (Get-ItemProperty -Path $_.PSPath -Name "FamilyGuardManaged" -ErrorAction SilentlyContinue).FamilyGuardManaged
     if ($managed -eq 1) {
         Remove-ItemProperty -Path $_.PSPath -Name "Debugger" -ErrorAction SilentlyContinue
         Remove-ItemProperty -Path $_.PSPath -Name "FamilyGuardManaged" -ErrorAction SilentlyContinue
-        Write-Host "  Cleaned experimental IFEO key for $($_.PSChildName)"
+        Write-Host "  Removed FamilyGuard-marked experimental IFEO value for $($_.PSChildName)"
     }
 }
 
-Write-Host "[4/4] Removing installed binaries..." -ForegroundColor Cyan
-if (Test-Path $InstallDir) {
-    Remove-Item -Path $InstallDir -Recurse -Force
+if (Test-Path -LiteralPath $InstallDir) {
+    Remove-Item -LiteralPath $InstallDir -Recurse -Force
 }
-if ($RemoveData -and (Test-Path $DataDir)) {
-    Remove-Item -Path $DataDir -Recurse -Force
-    Write-Host "  Removed $DataDir"
+if ($RemoveData -and (Test-Path -LiteralPath $DataDir)) {
+    Remove-Item -LiteralPath $DataDir -Recurse -Force
+    Write-Host "  Removed FamilyGuard data directory."
 }
 
-Write-Host "FamilyGuard Windows Client cleanly uninstalled and Windows AppLocker restored." -ForegroundColor Green
+Write-Warning "Generic NTFS Deny ACEs were not removed: the earlier preview did not preserve exact ACL snapshots, so automatic removal could erase unrelated permissions."
+Write-Host "FamilyGuard uninstalled. The original AppLocker policy was restored." -ForegroundColor Green
