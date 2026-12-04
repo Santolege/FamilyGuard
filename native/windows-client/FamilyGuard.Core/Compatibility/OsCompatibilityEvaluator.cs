@@ -40,8 +40,8 @@ public static class OsCompatibilityEvaluator
                      || safeEdition.Contains("IoTEnterpriseS", StringComparison.OrdinalIgnoreCase)
                      || displayProduct.Contains("LTSC", StringComparison.OrdinalIgnoreCase);
 
-        var isEnterpriseOrEducation = safeEdition.Contains("Enterprise", StringComparison.OrdinalIgnoreCase)
-                                      || safeEdition.Contains("Education", StringComparison.OrdinalIgnoreCase);
+        var isEnterprise = safeEdition.Contains("Enterprise", StringComparison.OrdinalIgnoreCase);
+        var isEducation = safeEdition.Contains("Education", StringComparison.OrdinalIgnoreCase);
 
         DotNetOsSupportTier dotNetTier;
         string summary;
@@ -63,13 +63,21 @@ public static class OsCompatibilityEvaluator
                 ? "Требования KB 5024351 для AppLocker выполнены. Проверьте запуск AppIDSvc и начните с режима AuditOnly."
                 : $"Текущий UBR ({ubr}) ниже минимального уровня KB 5024351 ({Windows10Kb5024351MinUbr}). Установите актуальное накопительное обновление Windows 10.";
         }
-        else if (buildNumber >= Windows10Version2004Build && isEnterpriseOrEducation)
+        else if (buildNumber >= Windows10Version2004Build && isEnterprise)
         {
             dotNetTier = DotNetOsSupportTier.SupportedLtscOrEnterprise;
-            summary = $"Windows 10 Enterprise/Education ({safeEdition}, build {buildNumber}.{ubr}): ограниченная поддержка .NET 10 (требуется актуальный ESU/канал обслуживания).";
+            summary = $"Windows 10 Enterprise ({safeEdition}, build {buildNumber}.{ubr}): .NET 10 LTS поддерживается в пределах жизненного цикла Windows/ESU.";
             recommendation = ubr >= Windows10Kb5024351MinUbr
-                ? "AppLocker поддерживается (KB 5024351 выполнен). Для долгосрочной поддержки .NET 10 рекомендуется Windows 11 или Windows 10 LTSC 2021."
-                : "Установите накопительное обновление с KB 5024351+ и запланируйте переход на Windows 11.";
+                ? "AppLocker поддерживается (KB 5024351 выполнен). Для дальнейшей поддержки рекомендуется Windows 11 или Windows 10 LTSC."
+                : "Установите актуальное накопительное обновление с поддержкой AppLocker и проверьте AppIDSvc.";
+        }
+        else if (buildNumber >= Windows10Version2004Build && isEducation)
+        {
+            dotNetTier = DotNetOsSupportTier.BestEffortUnsupportedWin10Consumer;
+            summary = $"Windows 10 Education ({safeEdition}, build {buildNumber}.{ubr}): AppLocker может поддерживаться после необходимого обновления, но редакция отсутствует в официальной матрице .NET 10.";
+            recommendation = ubr >= Windows10Kb5024351MinUbr
+                ? "AppLocker доступен после KB 5024351 при работающей AppIDSvc. Для официальной поддержки .NET 10 используйте Windows 11 или Windows 10 Enterprise/LTSC."
+                : "Установите накопительное обновление с поддержкой AppLocker; для официальной поддержки .NET 10 используйте Windows 11 или Windows 10 Enterprise/LTSC.";
         }
         else if (buildNumber >= Windows10Version2004Build)
         {
