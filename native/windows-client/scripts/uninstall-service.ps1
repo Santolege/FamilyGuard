@@ -17,6 +17,14 @@ param(
 
 $ErrorActionPreference = "Stop"
 
+if ($InstallDir -ne "$env:ProgramFiles\FamilyGuard" -or $DataDir -ne "$env:ProgramData\FamilyGuard" -or $ServiceName -ne "FamilyGuardService") {
+    throw "Refusing to delete outside the dedicated FamilyGuard installation."
+}
+foreach ($path in @($InstallDir,$DataDir)) {
+    if ((Test-Path -LiteralPath $path) -and ((Get-Item -LiteralPath $path -Force).Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+        throw "Refusing to operate on a redirected installation directory."
+    }
+}
 $baselinePath = Join-Path $DataDir "applocker-baseline-backup.xml"
 $serviceBaselinePath = Join-Path $DataDir "appidsvc-baseline.json"
 
@@ -33,8 +41,12 @@ if ($baselineXml.DocumentElement.LocalName -ne "AppLockerPolicy") {
     throw "SAFE ABORT: AppLocker backup is not an AppLockerPolicy document. No changes were made."
 }
 
+if (Get-Process -Name 'FamilyGuard.UI' -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq (Join-Path $InstallDir 'FamilyGuard.UI.exe') }) {
+    throw "Close the FamilyGuard user interface before uninstalling."
+}
 Write-Host "[1/5] Stopping FamilyGuard service..." -ForegroundColor Cyan
 $svc = Get-Service -Name $ServiceName -ErrorAction SilentlyContinue
+$wasRunning = $svc -and $svc.Status -eq "Running"
 if ($svc -and $svc.Status -ne "Stopped") {
     Stop-Service -Name $ServiceName -Force -ErrorAction Stop
 }
@@ -49,13 +61,13 @@ try {
         throw "Windows returned an empty local policy after restore."
     }
     [xml]$verifiedRestore = $restoredXml
-    if ($verifiedRestore.DocumentElement.LocalName -ne "AppLockerPolicy") {
+    if ($verifiedRestore.DocumentElement.OuterXml -cne $baselineXml.DocumentElement.OuterXml) {
         throw "Windows did not return a valid AppLockerPolicy after restore."
     }
     Write-Host "  Original AppLocker baseline restored and read back successfully." -ForegroundColor Green
 } catch {
     # Re-enable the service so an interrupted uninstall does not leave FamilyGuard stopped silently.
-    if ($svc) {
+    if ($svc -and $wasRunning) {
         try { Start-Service -Name $ServiceName -ErrorAction Stop } catch {
             Write-Warning "FamilyGuard service could not be restarted after restore failure: $($_.Exception.Message)"
         }
@@ -74,19 +86,23 @@ if (Test-Path -LiteralPath $serviceBaselinePath) {
         default { $null }
     }
 
-    if ($scStart) {
+    if (-not $scStart) { throw "Unknown saved AppIDSvc startup mode." }
+    if ((Get-CimInstance Win32_Service -Filter "Name='AppIDSvc'").StartMode -ne $startMode) {
         & sc.exe config appidsvc start= $scStart | Out-Null
         if ($LASTEXITCODE -ne 0) {
             throw "Could not restore AppIDSvc startup mode '$startMode'. FamilyGuard remains installed but stopped."
         }
-    } else {
-        Write-Warning "Unrecognized original AppIDSvc StartMode '$startMode'; leaving its startup type unchanged."
+    
     }
 
     if ([string]$serviceBaseline.State -eq "Running") {
-        Start-Service -Name AppIDSvc -ErrorAction SilentlyContinue
+        Start-Service -Name AppIDSvc -ErrorAction Stop
     } else {
-        Stop-Service -Name AppIDSvc -Force -ErrorAction SilentlyContinue
+        $appId = Get-Service AppIDSvc
+        if ($appId.Status -ne "Stopped") {
+            if ($appId.CanStop) { Stop-Service -Name AppIDSvc -ErrorAction Stop }
+            else { Write-Warning "Windows protects AppIDSvc from stopping. Its original start mode is restored. Recheck its runtime state after the next normal restart." }
+        }
     }
 } else {
     Write-Warning "No AppIDSvc baseline was recorded (older installation). Its startup configuration was left unchanged."
@@ -115,10 +131,17 @@ Get-ChildItem -Path $ifeoRoot -ErrorAction SilentlyContinue | ForEach-Object {
 if (Test-Path -LiteralPath $InstallDir) {
     Remove-Item -LiteralPath $InstallDir -Recurse -Force
 }
+if ((Test-Path (Join-Path $DataDir "event-source-created")) -and [System.Diagnostics.EventLog]::SourceExists($ServiceName)) {
+    Remove-EventLog -Source $ServiceName
+}
 if ($RemoveData -and (Test-Path -LiteralPath $DataDir)) {
     Remove-Item -LiteralPath $DataDir -Recurse -Force
     Write-Host "  Removed FamilyGuard data directory."
 }
 
+$registration = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\FamilyGuard'
+if ((Test-Path $registration) -and (Get-ItemProperty $registration).InstallLocation -eq $InstallDir) {
+    Remove-Item -LiteralPath $registration
+}
 Write-Warning "Generic NTFS Deny ACEs were not removed: the earlier preview did not preserve exact ACL snapshots, so automatic removal could erase unrelated permissions."
 Write-Host "FamilyGuard uninstalled. The original AppLocker policy was restored." -ForegroundColor Green

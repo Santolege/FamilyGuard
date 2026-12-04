@@ -212,30 +212,13 @@ public sealed class NativeWindowsEnforcementAdapter : IWindowsEnforcementAdapter
                 return (true, "AppIDSvc is already running.");
             }
 
-            // AppIDSvc is a Protected Process Light (PPL) service; sc.exe config sets start=auto
-            var psi = new ProcessStartInfo("sc.exe")
-            {
-                UseShellExecute = false,
-                RedirectStandardOutput = true,
-                RedirectStandardError = true,
-                CreateNoWindow = true
-            };
-            psi.ArgumentList.Add("config");
-            psi.ArgumentList.Add("appidsvc");
-            psi.ArgumentList.Add("start=");
-            psi.ArgumentList.Add("auto");
-            using (var cfgProc = Process.Start(psi))
-            {
-                cfgProc?.WaitForExit(5000);
-            }
-
             using var sc = new ServiceController("AppIDSvc");
             if (sc.Status != ServiceControllerStatus.Running && sc.Status != ServiceControllerStatus.StartPending)
             {
                 sc.Start();
             }
             sc.WaitForStatus(ServiceControllerStatus.Running, TimeSpan.FromSeconds(10));
-            return (true, "AppIDSvc configured to Automatic and started.");
+            return (true, "AppIDSvc started.");
         }
         catch (Exception ex)
         {
@@ -455,7 +438,7 @@ public sealed class NativeWindowsEnforcementAdapter : IWindowsEnforcementAdapter
     {
         try
         {
-            var psi = new ProcessStartInfo("powershell.exe")
+            var psi = new ProcessStartInfo(Path.Combine(Environment.SystemDirectory, @"WindowsPowerShell\v1.0\powershell.exe"))
             {
                 UseShellExecute = false,
                 RedirectStandardOutput = true,
@@ -464,8 +447,6 @@ public sealed class NativeWindowsEnforcementAdapter : IWindowsEnforcementAdapter
             };
             psi.ArgumentList.Add("-NoProfile");
             psi.ArgumentList.Add("-NonInteractive");
-            psi.ArgumentList.Add("-ExecutionPolicy");
-            psi.ArgumentList.Add("Bypass");
             psi.ArgumentList.Add("-Command");
             psi.ArgumentList.Add(script);
 
@@ -589,7 +570,7 @@ public sealed class WindowsAppEnforcementEngine
                     var (svcOk, svcDetail) = _adapter.EnsureAppIdSvcRunning();
                     if (!svcOk)
                     {
-                        _logger.LogWarning("AppIDSvc could not be started automatically: {Detail}", svcDetail);
+                        throw new InvalidOperationException($"AppIDSvc could not be started: {svcDetail}");
                     }
                 }
 

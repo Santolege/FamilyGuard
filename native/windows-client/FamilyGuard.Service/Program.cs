@@ -24,15 +24,7 @@ public static class Program
         var experimentalBlockerPath = Path.Combine(AppContext.BaseDirectory, "FamilyGuard.Blocker.exe");
 
         var security = new ServiceSecurityManager();
-        string? aclWarning = null;
-        try
-        {
-            security.HardenDataDirectoryAcl(dataDir);
-        }
-        catch (Exception ex)
-        {
-            aclWarning = $"ProgramData NTFS ACL hardening skipped (likely non-elevated local run): {ex.Message}";
-        }
+        security.HardenDataDirectoryAcl(dataDir);
 
         var builder = Host.CreateApplicationBuilder(args);
         builder.Services.AddWindowsService(options =>
@@ -69,13 +61,6 @@ public static class Program
         // DomainFilterService currently contains domain normalization helpers only.
 
         using var host = builder.Build();
-        if (!string.IsNullOrWhiteSpace(aclWarning))
-        {
-            host.Services.GetRequiredService<ILoggerFactory>()
-                .CreateLogger("Startup")
-                .LogWarning("{Warning}", aclWarning);
-        }
-
         await host.RunAsync();
     }
 
