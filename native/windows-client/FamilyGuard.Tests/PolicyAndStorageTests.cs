@@ -183,6 +183,49 @@ public sealed class PolicyAndStorageTests
     }
 
     [Fact]
+    public void AppLockerEngineRefusesToChangePolicyWhenOriginalBaselineCannotBeRead()
+    {
+        var dbPath = Path.Combine(Path.GetTempPath(), $"fg-no-baseline-{Guid.NewGuid():N}.db");
+        var backupFile = Path.Combine(Path.GetTempPath(), $"fg-no-baseline-{Guid.NewGuid():N}.xml");
+        try
+        {
+            using var repo = new SqlitePolicyRepository(dbPath);
+            var fakeOs = new InMemoryEnforcementAdapter { LocalPolicyXml = null, AppIdSvcRunning = true };
+            var engine = new WindowsAppEnforcementEngine(
+                fakeOs,
+                repo,
+                NullLogger<WindowsAppEnforcementEngine>.Instance,
+                @"C:\Program Files\FamilyGuard\FamilyGuard.Blocker.exe",
+                backupFile);
+            var blockedApp = new AppRule
+            {
+                Id = "baseline-guard",
+                Name = "Baseline Guard Test",
+                ExecutableName = "blocked.exe",
+                ExecutablePath = @"C:\Games\blocked.exe",
+                RuleMode = AppRuleMode.Blacklist
+            };
+
+            Assert.Throws<InvalidOperationException>(() =>
+                engine.ReconcileAllRules(
+                    DefaultPolicy(EnforcementMode.Enforced),
+                    [blockedApp],
+                    new DateTimeOffset(2026, 12, 4, 13, 0, 0, TimeSpan.Zero),
+                    "Admin",
+                    forceReapply: true));
+
+            Assert.Null(fakeOs.LocalPolicyXml);
+            Assert.Equal(string.Empty, repo.GetLastAppliedPolicyHash());
+            Assert.False(File.Exists(backupFile));
+        }
+        finally
+        {
+            TryDeleteDb(dbPath);
+            if (File.Exists(backupFile)) File.Delete(backupFile);
+        }
+    }
+
+    [Fact]
     public void AppLockerEngineStartsInAuditOnlyTransitionsToEnforcedDetectsAppIdSvcDriftAndRollsBackBaseline()
     {
         var dbPath = Path.Combine(Path.GetTempPath(), $"fg-enf-{Guid.NewGuid():N}.db");
