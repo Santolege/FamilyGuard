@@ -98,7 +98,7 @@ public static class OsCompatibilityEvaluator
 
         var kbMet = isWindows11 || (buildNumber >= Windows10Version2004Build && ubr >= Windows10Kb5024351MinUbr);
         var appLockerEditionSupported = isWindows11
-                                        || (buildNumber >= Windows10Version2004Build && (kbMet || isEnterpriseOrEducation));
+                                        || (buildNumber >= Windows10Version2004Build && (kbMet || isEnterprise || isEducation));
 
         return new OsCompatibilityReport(
             OsProductName: displayProduct,
