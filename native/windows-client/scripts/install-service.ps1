@@ -57,27 +57,61 @@ New-Item -ItemType Directory -Force -Path $DataDir | Out-Null
 icacls $DataDir /inheritance:r | Out-Null
 icacls $DataDir /grant "NT AUTHORITY\SYSTEM:(OI)(CI)F" "BUILTIN\Administrators:(OI)(CI)F" | Out-Null
 
-Write-Host "[4/7] Backing up existing local AppLocker policy & enabling AppIDSvc..." -ForegroundColor Cyan
+Write-Host "[4/7] Backing up AppLocker policy and original AppIDSvc startup state..." -ForegroundColor Cyan
 $baselinePath = Join-Path $DataDir "applocker-baseline-backup.xml"
-if (-not (Test-Path $baselinePath)) {
+$serviceBaselinePath = Join-Path $DataDir "appidsvc-baseline.json"
+
+# Never continue if the existing policy cannot be read and validated. An empty fallback could erase
+# policies that were already present before FamilyGuard was installed.
+if (-not (Test-Path -LiteralPath $baselinePath)) {
+    Import-Module AppLocker -ErrorAction Stop
+    $existingXml = Get-AppLockerPolicy -Local -Xml -ErrorAction Stop
+    if ([string]::IsNullOrWhiteSpace($existingXml)) {
+        throw "ABORTING: Get-AppLockerPolicy returned no XML. Existing Windows policy cannot be safely backed up."
+    }
     try {
-        Import-Module AppLocker -ErrorAction Stop
-        $existingXml = Get-AppLockerPolicy -Local -Xml
-        if ([string]::IsNullOrWhiteSpace($existingXml)) {
-            $existingXml = '<AppLockerPolicy Version="1" />'
-        }
-        Set-Content -Path $baselinePath -Value $existingXml -Encoding UTF8
-        Write-Host "  Saved pre-FamilyGuard AppLocker baseline to $baselinePath"
+        [xml]$validatedBaseline = $existingXml
     } catch {
-        Write-Warning "Could not read local AppLocker policy during setup: $($_.Exception.Message)"
+        throw "ABORTING: the existing AppLocker policy is not valid XML: $($_.Exception.Message)"
+    }
+    if ($validatedBaseline.DocumentElement.LocalName -ne "AppLockerPolicy") {
+        throw "ABORTING: Get-AppLockerPolicy did not return an AppLockerPolicy document."
+    }
+
+    $tempBaseline = "$baselinePath.tmp"
+    [System.IO.File]::WriteAllText($tempBaseline, $existingXml, [System.Text.UTF8Encoding]::new($false))
+    Move-Item -LiteralPath $tempBaseline -Destination $baselinePath -Force
+    Write-Host "  Saved and validated pre-FamilyGuard AppLocker baseline."
+} else {
+    try {
+        [xml]$validatedBaseline = Get-Content -LiteralPath $baselinePath -Raw
+    } catch {
+        throw "ABORTING: the existing FamilyGuard AppLocker baseline backup is unreadable: $($_.Exception.Message)"
+    }
+    if ($validatedBaseline.DocumentElement.LocalName -ne "AppLockerPolicy") {
+        throw "ABORTING: the existing FamilyGuard AppLocker baseline is not valid AppLockerPolicy XML."
     }
 }
 
-# AppIDSvc is a Protected Process Light (PPL) service -> configure via sc.exe
-sc.exe config appidsvc start= auto | Out-Null
-$appIdSvc = Get-Service -Name AppIDSvc -ErrorAction SilentlyContinue
-if ($appIdSvc -and $appIdSvc.Status -ne "Running") {
-    Start-Service -Name AppIDSvc
+if (-not (Test-Path -LiteralPath $serviceBaselinePath)) {
+    $appIdService = Get-CimInstance Win32_Service -Filter "Name='AppIDSvc'"
+    if (-not $appIdService) {
+        throw "ABORTING: Windows Application Identity service (AppIDSvc) was not found."
+    }
+    @{
+        StartMode = [string]$appIdService.StartMode
+        State = [string]$appIdService.State
+    } | ConvertTo-Json | Set-Content -LiteralPath $serviceBaselinePath -Encoding UTF8
+}
+
+# Preserve the pre-install startup configuration for an exact uninstall.
+$scConfig = & sc.exe config appidsvc start= auto
+if ($LASTEXITCODE -ne 0) {
+    throw "Unable to configure AppIDSvc. sc.exe exit code: $LASTEXITCODE"
+}
+$appIdSvc = Get-Service -Name AppIDSvc -ErrorAction Stop
+if ($appIdSvc.Status -ne "Running") {
+    Start-Service -Name AppIDSvc -ErrorAction Stop
 }
 Get-Service -Name AppIDSvc | Format-Table Name, Status, StartType
 
