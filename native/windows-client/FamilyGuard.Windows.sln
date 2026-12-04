@@ -6,11 +6,13 @@ Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "FamilyGuard.Core", "FamilyG
 EndProject
 Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "FamilyGuard.Service", "FamilyGuard.Service\FamilyGuard.Service.csproj", "{A11B2C3D-4E5F-4678-9ABC-100000000002}"
 EndProject
-Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "FamilyGuard.Blocker", "FamilyGuard.Blocker\FamilyGuard.Blocker.csproj", "{A11B2C3D-4E5F-4678-9ABC-100000000003}"
-EndProject
 Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "FamilyGuard.UI", "FamilyGuard.UI\FamilyGuard.UI.csproj", "{A11B2C3D-4E5F-4678-9ABC-100000000004}"
 EndProject
 Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "FamilyGuard.Tests", "FamilyGuard.Tests\FamilyGuard.Tests.csproj", "{A11B2C3D-4E5F-4678-9ABC-100000000005}"
+EndProject
+Project("{2150E333-8FDC-42A3-9474-1A3956D46DE8}") = "Experimental", "Experimental", "{A11B2C3D-4E5F-4678-9ABC-100000000099}"
+EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "FamilyGuard.Blocker", "FamilyGuard.Blocker\FamilyGuard.Blocker.csproj", "{A11B2C3D-4E5F-4678-9ABC-100000000003}"
 EndProject
 Global
 	GlobalSection(SolutionConfigurationPlatforms) = preSolution
@@ -26,10 +28,6 @@ Global
 		{A11B2C3D-4E5F-4678-9ABC-100000000002}.Debug|Any CPU.Build.0 = Debug|Any CPU
 		{A11B2C3D-4E5F-4678-9ABC-100000000002}.Release|Any CPU.ActiveCfg = Release|Any CPU
 		{A11B2C3D-4E5F-4678-9ABC-100000000002}.Release|Any CPU.Build.0 = Release|Any CPU
-		{A11B2C3D-4E5F-4678-9ABC-100000000003}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
-		{A11B2C3D-4E5F-4678-9ABC-100000000003}.Debug|Any CPU.Build.0 = Debug|Any CPU
-		{A11B2C3D-4E5F-4678-9ABC-100000000003}.Release|Any CPU.ActiveCfg = Release|Any CPU
-		{A11B2C3D-4E5F-4678-9ABC-100000000003}.Release|Any CPU.Build.0 = Release|Any CPU
 		{A11B2C3D-4E5F-4678-9ABC-100000000004}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
 		{A11B2C3D-4E5F-4678-9ABC-100000000004}.Debug|Any CPU.Build.0 = Debug|Any CPU
 		{A11B2C3D-4E5F-4678-9ABC-100000000004}.Release|Any CPU.ActiveCfg = Release|Any CPU
@@ -38,8 +36,15 @@ Global
 		{A11B2C3D-4E5F-4678-9ABC-100000000005}.Debug|Any CPU.Build.0 = Debug|Any CPU
 		{A11B2C3D-4E5F-4678-9ABC-100000000005}.Release|Any CPU.ActiveCfg = Release|Any CPU
 		{A11B2C3D-4E5F-4678-9ABC-100000000005}.Release|Any CPU.Build.0 = Release|Any CPU
+		{A11B2C3D-4E5F-4678-9ABC-100000000003}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{A11B2C3D-4E5F-4678-9ABC-100000000003}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{A11B2C3D-4E5F-4678-9ABC-100000000003}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{A11B2C3D-4E5F-4678-9ABC-100000000003}.Release|Any CPU.Build.0 = Release|Any CPU
 	EndGlobalSection
 	GlobalSection(SolutionProperties) = preSolution
 		HideSolutionNode = FALSE
+	EndGlobalSection
+	GlobalSection(NestedProjects) = preSolution
+		{A11B2C3D-4E5F-4678-9ABC-100000000003} = {A11B2C3D-4E5F-4678-9ABC-100000000099}
 	EndGlobalSection
 EndGlobal

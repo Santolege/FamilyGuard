@@ -21,9 +21,25 @@ public sealed record DashboardStateDto(
     List<AppRule> Apps,
     List<GuardEvent> RecentEvents,
     SystemHealthSnapshot Health,
-    List<EnforcementAuditEntry> EnforcementAudit);
+    List<EnforcementAuditEntry> EnforcementAudit,
+    List<EnforcementHistoryEntry> EnforcementHistory);
 
 public sealed record LogBlockedAttemptDto(
     string ExecutableName,
     string ExecutablePath,
     string Username);
+
+public sealed record SetEnforcementModeDto(
+    EnforcementMode Mode,
+    bool EnableNtfsSecondaryLayer = false,
+    bool EnableExperimentalIfeo = false);
+
+public sealed record TestAppLockerPathDto(
+    string ExecutablePath,
+    string? Username = null);
+
+public sealed record AppLockerTestResultDto(
+    string ExecutablePath,
+    string EvaluatedUser,
+    string PolicyDecision,
+    string RawOutput);

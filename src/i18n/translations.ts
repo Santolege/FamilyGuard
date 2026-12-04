@@ -153,12 +153,12 @@ export const TRANSLATIONS: Record<Locale, Translations> = {
       automation_monitored: 'Контроль макросов',
     },
     architecture: {
-      title: 'FamilyGuard: Архитектура и Этап 2 (.NET 10 LTS Windows Client)',
+      title: 'FamilyGuard: Архитектура и Этап 2.1 (AppLocker + ETW · .NET 10 LTS)',
       subtitle:
-        'Локально-автономная (Local-First) система родительского контроля без центрального сервера: полноценное решение Windows 10/11 (.NET 10 LTS Service + WPF UI + IFEO/NTFS/ETW), SQLite, Ed25519 и мобильные модули Android/iOS.',
+        'Локально-автономная (Local-First) система родительского контроля: штатный Windows AppLocker (AuditOnly → Enforced, резервная копия и откат), отделённый мониторинг ETW + Event Log 8003/8004, SQLite, Ed25519 и мобильные модули.',
       honestyTitle: 'Инженерная граница среды выполнения',
       honestyBody:
-        'Текущий контейнер работает на Linux без .NET 10 SDK. Полное решение Visual Studio (FamilyGuard.Windows.sln), служба Windows, ETW-монитор, предзапусковая блокировка IFEO + NTFS Execute-Deny ACL, WPF-интерфейс, xUnit-тесты и PowerShell-установщик находятся в /native/windows-client/ и требуют сборки и проверки на реальном Windows 10/11.',
+        'Контейнер работает на Linux без .NET 10 SDK. Решение Visual Studio (FamilyGuard.Windows.sln), служба Windows (AppLocker + ETW + Named Pipe IPC + откат baseline), WPF UI, xUnit/VM-тесты и PowerShell-установщик находятся в /native/windows-client/ и требуют проверки на изолированной ВМ Windows 10/11.',
       topologyTitle: 'Схема взаимодействия компонентов (Local-First P2P)',
       natNoteTitle: 'Честное сетевое ограничение (разные сети и NAT)',
       natNoteBody:
@@ -225,7 +225,7 @@ export const TRANSLATIONS: Record<Locale, Translations> = {
     sources: {
       title: 'Исходные модули Windows Client (.NET 10 LTS) и протоколов (/native/)',
       subtitle:
-        'Полное решение Visual Studio (.sln), Windows Service (ETW + IFEO/NTFS + IPC), WPF UI, xUnit-тесты, PowerShell-скрипты и руководство по установке на Windows 10/11.',
+        'Полное решение Visual Studio (.sln), Windows Service (AppLocker AuditOnly/Enforced + откат baseline + ETW 8003/8004 + Named Pipe IPC), WPF UI, xUnit/VM-тесты и руководство по ВМ Windows 10/11.',
       copy: 'Копировать',
       copied: 'Скопировано',
       download: 'Скачать файл',
@@ -271,12 +271,12 @@ export const TRANSLATIONS: Record<Locale, Translations> = {
       automation_monitored: 'Macro Monitor',
     },
     architecture: {
-      title: 'FamilyGuard: Architecture & Stage 2 (.NET 10 LTS Windows Client)',
+      title: 'FamilyGuard: Architecture & Stage 2.1 (AppLocker + ETW · .NET 10 LTS)',
       subtitle:
-        'Local-First cross-platform parental control with zero mandatory central server: complete .NET 10 LTS Windows 10/11 solution (Service + WPF UI + IFEO/NTFS/ETW), SQLite, Ed25519, and Android/iOS modules.',
+        'Local-First parental control: native Windows AppLocker (AuditOnly → Enforced, baseline backup & rollback), decoupled ETW + Event Log 8003/8004 monitoring, SQLite, Ed25519, and Android/iOS modules.',
       honestyTitle: 'Runtime Execution Boundary',
       honestyBody:
-        'This container runs Linux without the .NET 10 SDK. The complete Visual Studio solution (FamilyGuard.Windows.sln), Windows Service, ETW monitor, IFEO + NTFS Execute-Deny pre-execution blocker, WPF desktop UI, xUnit suite, and PowerShell installer live in /native/windows-client/ and require compilation and verification on real Windows 10/11.',
+        'This container runs Linux without the .NET 10 SDK. The Visual Studio solution (FamilyGuard.Windows.sln), Windows Service (AppLocker + ETW + Named Pipe IPC + rollback), WPF UI, xUnit/VM tests, and PowerShell scripts live in /native/windows-client/ and require validation on an isolated Windows 10/11 VM.',
       topologyTitle: 'Component Interaction Topology (Local-First P2P)',
       natNoteTitle: 'Honest Network Limitation (Cross-Network NAT)',
       natNoteBody:
@@ -343,7 +343,7 @@ export const TRANSLATIONS: Record<Locale, Translations> = {
     sources: {
       title: 'Windows Client (.NET 10 LTS) & Protocol Sources (/native/)',
       subtitle:
-        'Complete Visual Studio solution (.sln), Windows Service (ETW + IFEO/NTFS + Named Pipe IPC), WPF dark UI, xUnit tests, PowerShell scripts, and Windows 10/11 guide.',
+        'Visual Studio solution (.sln), Windows Service (AppLocker AuditOnly/Enforced + baseline rollback + ETW 8003/8004 + Named Pipe IPC), WPF UI, xUnit/VM tests, and Windows 10/11 VM guide.',
       copy: 'Copy',
       copied: 'Copied',
       download: 'Download File',
@@ -389,12 +389,12 @@ export const TRANSLATIONS: Record<Locale, Translations> = {
       automation_monitored: 'Контроль макросів',
     },
     architecture: {
-      title: 'FamilyGuard: Архітектура та Етап 2 (.NET 10 LTS Windows Client)',
+      title: 'FamilyGuard: Архітектура та Етап 2.1 (AppLocker + ETW · .NET 10 LTS)',
       subtitle:
-        'Локально-автономна (Local-First) система батьківського контролю без обов’язкового центрального сервера: повноцінне рішення Windows 10/11 (.NET 10 LTS Service + WPF UI + IFEO/NTFS/ETW), SQLite, Ed25519 та мобільні модулі Android/iOS.',
+        'Локально-автономна система батьківського контролю: штатний Windows AppLocker (AuditOnly → Enforced, резервна копія та відкат), окремий моніторинг ETW + Event Log 8003/8004, SQLite та Ed25519.',
       honestyTitle: 'Інженерна межа середовища виконання',
       honestyBody:
-        'Поточний контейнер працює на Linux без .NET 10 SDK. Повне рішення Visual Studio (FamilyGuard.Windows.sln), служба Windows, ETW-монітор, передзапускове блокування IFEO + NTFS Execute-Deny ACL, WPF-інтерфейс, xUnit-тести та PowerShell-скрипти знаходяться в /native/windows-client/ і потребують збірки та перевірки на реальному Windows 10/11.',
+        'Контейнер працює на Linux без .NET 10 SDK. Рішення Visual Studio (FamilyGuard.Windows.sln), служба Windows (AppLocker + ETW + IPC + відкат), WPF UI, xUnit/ВМ-тести та PowerShell-скрипти знаходяться в /native/windows-client/ і потребують перевірки на ізольованій ВМ Windows 10/11.',
       topologyTitle: 'Схема взаємодії компонентів (Local-First P2P)',
       natNoteTitle: 'Чесне мережеве обмеження (різні мережі та NAT)',
       natNoteBody:
@@ -461,7 +461,7 @@ export const TRANSLATIONS: Record<Locale, Translations> = {
     sources: {
       title: 'Вихідні модулі Windows Client (.NET 10 LTS) та протоколів (/native/)',
       subtitle:
-        'Повне рішення Visual Studio (.sln), Windows Service (ETW + IFEO/NTFS + Named Pipe IPC), WPF UI, xUnit-тести, PowerShell-скрипти та інструкція для Windows 10/11.',
+        'Рішення Visual Studio (.sln), Windows Service (AppLocker AuditOnly/Enforced + відкат + ETW 8003/8004 + Named Pipe IPC), WPF UI, xUnit/ВМ-тести та інструкція для ВМ Windows 10/11.',
       copy: 'Копіювати',
       copied: 'Скопійовано',
       download: 'Завантажити файл',

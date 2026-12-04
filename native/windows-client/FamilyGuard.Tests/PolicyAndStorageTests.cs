@@ -1,3 +1,4 @@
+using FamilyGuard.Core.Compatibility;
 using FamilyGuard.Core.Discovery;
 using FamilyGuard.Core.Models;
 using FamilyGuard.Core.Policy;
@@ -10,9 +11,16 @@ namespace FamilyGuard.Tests;
 
 public sealed class PolicyAndStorageTests
 {
-    private static PolicyConfig DefaultPolicy(string childUser = @".\ChildUser") => new()
+    private static PolicyConfig DefaultPolicy(
+        EnforcementMode mode = EnforcementMode.AuditOnly,
+        string childUser = @".\ChildUser",
+        bool ntfsSecondary = false,
+        bool experimentalIfeo = false) => new()
     {
-        RestrictionsEnabled = true,
+        RestrictionsEnabled = mode != EnforcementMode.Disabled,
+        EnforcementMode = mode,
+        EnableNtfsSecondaryLayer = ntfsSecondary,
+        EnableExperimentalIfeo = experimentalIfeo,
         DailyGamingQuotaMinutes = 120,
         UsedGamingMinutesToday = 20,
         RepeatedAttemptThreshold = 3,
@@ -81,7 +89,7 @@ public sealed class PolicyAndStorageTests
     {
         var friMorning = new DateTimeOffset(2026, 12, 4, 11, 0, 0, TimeSpan.Zero);
         var result = PolicyEngine.EvaluateProcessLaunch(
-            "Code.exe", @"C:\Programs\VSCode\Code.exe", friMorning, DefaultPolicy(), SampleApps(), []);
+            "Code.exe", @"C:\Programs\VSCode\Code.exe", friMorning, DefaultPolicy(EnforcementMode.Enforced), SampleApps(), []);
 
         Assert.True(result.Allowed);
         Assert.Equal("APP_WHITELISTED", result.ReasonCode);
@@ -99,7 +107,7 @@ public sealed class PolicyAndStorageTests
         };
 
         var result = PolicyEngine.EvaluateProcessLaunch(
-            "cs2.exe", @"C:\Games\CS2\cs2.exe", satAfternoon, DefaultPolicy(), SampleApps(), priorBlocked);
+            "cs2.exe", @"C:\Games\CS2\cs2.exe", satAfternoon, DefaultPolicy(EnforcementMode.Enforced), SampleApps(), priorBlocked);
 
         Assert.False(result.Allowed);
         Assert.Equal("APP_BLACKLISTED", result.ReasonCode);
@@ -114,9 +122,9 @@ public sealed class PolicyAndStorageTests
         var friForbidden = new DateTimeOffset(2026, 12, 4, 13, 30, 0, TimeSpan.Zero);
 
         var ok = PolicyEngine.EvaluateProcessLaunch(
-            "Minecraft.exe", @"C:\Games\Minecraft\Minecraft.exe", friAllowed, DefaultPolicy(), SampleApps(), []);
+            "Minecraft.exe", @"C:\Games\Minecraft\Minecraft.exe", friAllowed, DefaultPolicy(EnforcementMode.Enforced), SampleApps(), []);
         var blocked = PolicyEngine.EvaluateProcessLaunch(
-            "Minecraft.exe", @"C:\Games\Minecraft\Minecraft.exe", friForbidden, DefaultPolicy(), SampleApps(), []);
+            "Minecraft.exe", @"C:\Games\Minecraft\Minecraft.exe", friForbidden, DefaultPolicy(EnforcementMode.Enforced), SampleApps(), []);
 
         Assert.True(ok.Allowed);
         Assert.False(blocked.Allowed);
@@ -132,25 +140,29 @@ public sealed class PolicyAndStorageTests
             using (var repo = new SqlitePolicyRepository(dbPath))
             {
                 Assert.True(repo.CheckHealth());
-                repo.SavePolicy(DefaultPolicy());
+                // Fresh policy defaults safely to AuditOnly
+                Assert.Equal(EnforcementMode.AuditOnly, repo.GetPolicy().EnforcementMode);
+
+                repo.SavePolicy(DefaultPolicy(EnforcementMode.Enforced));
                 repo.UpsertAppRule(SampleApps()[1]);
                 repo.RecordEvent(new GuardEvent
                 {
                     EventId = "evt-offline-1",
-                    Category = "process",
+                    Category = "applocker",
                     TargetName = "Counter-Strike 2",
                     TargetPathOrDomain = @"C:\Games\CS2\cs2.exe",
                     Decision = "blocked",
-                    ReasonCode = "PRE_EXECUTION_IFEO_BLOCKED",
-                    ReasonDetail = "Blocked while offline",
+                    ReasonCode = "APPLOCKER_PRE_EXECUTION_BLOCKED",
+                    ReasonDetail = "Blocked by AppLocker while offline (Event ID 8004)",
                     SyncState = "queued_offline"
                 });
                 Assert.Equal(1, repo.CountQueuedOfflineEvents());
             }
 
-            // Re-open database from disk (verifies persistence across Windows Service/OS restart)
+            // Re-open database from disk (verifies persistence across Windows reboot)
             using (var reopened = new SqlitePolicyRepository(dbPath))
             {
+                Assert.Equal(EnforcementMode.Enforced, reopened.GetPolicy().EnforcementMode);
                 var apps = reopened.GetAllAppRules();
                 Assert.Single(apps);
                 Assert.Equal(AppRuleMode.Blacklist, apps[0].RuleMode);
@@ -166,76 +178,167 @@ public sealed class PolicyAndStorageTests
         }
         finally
         {
-            if (File.Exists(dbPath)) File.Delete(dbPath);
+            TryDeleteDb(dbPath);
         }
     }
 
     [Fact]
-    public void EnforcementEngineAppliesAndAuditsPreExecutionLocksAndDetectsDrift()
+    public void AppLockerEngineStartsInAuditOnlyTransitionsToEnforcedDetectsAppIdSvcDriftAndRollsBackBaseline()
     {
-        var fakeOs = new InMemoryEnforcementAdapter();
-        var engine = new WindowsAppEnforcementEngine(
-            fakeOs,
-            NullLogger<WindowsAppEnforcementEngine>.Instance,
-            @"C:\Program Files\FamilyGuard\FamilyGuard.Blocker.exe");
+        var dbPath = Path.Combine(Path.GetTempPath(), $"fg-enf-{Guid.NewGuid():N}.db");
+        var backupFile = Path.Combine(Path.GetTempPath(), $"fg-baseline-{Guid.NewGuid():N}.xml");
+        try
+        {
+            using var repo = new SqlitePolicyRepository(dbPath);
+            var fakeOs = new InMemoryEnforcementAdapter
+            {
+                LocalPolicyXml = "<AppLockerPolicy Version=\"1\" />",
+                AppIdSvcRunning = true
+            };
 
-        var policy = DefaultPolicy();
-        var apps = SampleApps();
-        var friForbidden = new DateTimeOffset(2026, 12, 4, 13, 0, 0, TimeSpan.Zero);
+            var engine = new WindowsAppEnforcementEngine(
+                fakeOs,
+                repo,
+                NullLogger<WindowsAppEnforcementEngine>.Instance,
+                @"C:\Program Files\FamilyGuard\FamilyGuard.Blocker.exe",
+                backupFile);
 
-        var audit = engine.ReconcileAllRules(policy, apps, friForbidden);
-        Assert.All(audit, entry => Assert.True(entry.InSync));
+            var apps = SampleApps();
+            var friForbidden = new DateTimeOffset(2026, 12, 4, 13, 0, 0, TimeSpan.Zero);
 
-        // cs2.exe (blacklist) & Minecraft.exe (outside schedule) must have pre-execution locks
-        var cs2Audit = audit.Single(a => a.ExecutableName == "cs2.exe");
-        Assert.True(cs2Audit.ExpectedBlocked);
-        Assert.True(cs2Audit.IfeoActive);
-        Assert.True(cs2Audit.NtfsDenyActive);
+            // 1. Apply in AuditOnly mode first (safe staging mode)
+            var auditModeReport = engine.ReconcileAllRules(DefaultPolicy(EnforcementMode.AuditOnly), apps, friForbidden, "Admin");
+            Assert.All(auditModeReport, entry => Assert.True(entry.InSync));
+            Assert.Contains("EnforcementMode=\"AuditOnly\"", fakeOs.LocalPolicyXml);
+            // Administrators must always remain explicitly allowed
+            Assert.Contains("UserOrGroupSid=\"S-1-5-32-544\"", fakeOs.LocalPolicyXml);
+            // Experimental IFEO and secondary NTFS must NOT be activated automatically
+            Assert.Empty(fakeOs.IfeoEntries);
+            Assert.Empty(fakeOs.NtfsEntries);
 
-        // Code.exe (whitelist) must remain unlocked
-        var codeAudit = audit.Single(a => a.ExecutableName == "Code.exe");
-        Assert.False(codeAudit.ExpectedBlocked);
-        Assert.False(codeAudit.IfeoActive);
-        Assert.False(codeAudit.NtfsDenyActive);
+            // 2. Switch to Enforced mode -> generates Enabled policy with Deny rules for cs2.exe & Minecraft.exe (not Code.exe)
+            var enforcedReport = engine.ReconcileAllRules(DefaultPolicy(EnforcementMode.Enforced), apps, friForbidden, "Admin");
+            Assert.All(enforcedReport, entry => Assert.True(entry.InSync));
+            Assert.Contains("EnforcementMode=\"Enabled\"", fakeOs.LocalPolicyXml);
 
-        // Simulate manual tampering that removes IFEO + NTFS lock -> audit must detect drift
-        fakeOs.RemoveIfeoDebugger("cs2.exe", "FamilyGuard.Blocker.exe");
-        fakeOs.RemoveNtfsExecuteDeny(@"C:\Games\CS2\cs2.exe", policy.MonitoredChildUsername);
-        var drifted = engine.AuditEffectiveEnforcement(policy, apps, friForbidden)
-            .Single(a => a.ExecutableName == "cs2.exe");
-        Assert.False(drifted.InSync);
+            var cs2 = enforcedReport.Single(e => e.ExecutableName == "cs2.exe");
+            var code = enforcedReport.Single(e => e.ExecutableName == "Code.exe");
+            Assert.True(cs2.AppLockerDenyRulePresent);
+            Assert.Equal(EnforcementMode.Enforced, cs2.EffectiveAppLockerMode);
+            Assert.False(code.AppLockerDenyRulePresent);
+
+            // 3. If AppIDSvc stops on Windows, audit MUST report InSync=false (never hide enforcement failure)
+            fakeOs.AppIdSvcRunning = false;
+            var appIdDownAudit = engine.AuditEffectiveEnforcement(DefaultPolicy(EnforcementMode.Enforced), apps, friForbidden);
+            Assert.False(appIdDownAudit.Single(e => e.ExecutableName == "cs2.exe").InSync);
+            fakeOs.AppIdSvcRunning = true;
+
+            // 4. Rollback restores exact pre-FamilyGuard baseline XML and clears all rules
+            var (rolledBack, _) = engine.RollbackToBaseline(apps, DefaultPolicy(EnforcementMode.Enforced), "Admin");
+            Assert.True(rolledBack);
+            Assert.Equal("<AppLockerPolicy Version=\"1\" />", fakeOs.LocalPolicyXml);
+            Assert.NotEmpty(repo.GetEnforcementHistory());
+        }
+        finally
+        {
+            TryDeleteDb(dbPath);
+            if (File.Exists(backupFile)) File.Delete(backupFile);
+        }
+    }
+
+    [Fact]
+    public void OsCompatibilityEvaluatorClassifiesWindows11LtscAndWin10HomeHonestly()
+    {
+        // Windows 11 Home (build 26100 / 24H2) -> Officially supported .NET 10 + AppLocker supported on ALL editions
+        var win11Home = OsCompatibilityEvaluator.Evaluate("Windows 11 Home", "Core", 26100, 2033, appIdSvcRunning: true);
+        Assert.Equal(DotNetOsSupportTier.OfficiallySupported, win11Home.DotNetSupportTier);
+        Assert.True(win11Home.AppLockerEditionSupported);
+        Assert.True(win11Home.Kb5024351RequirementMet);
+
+        // Windows 10 Enterprise LTSC 2021 (19044.4529) -> Supported LTSC + AppLocker KB5024351 met
+        var win10Ltsc = OsCompatibilityEvaluator.Evaluate("Windows 10 Enterprise LTSC 2021", "EnterpriseS", 19044, 4529, appIdSvcRunning: true);
+        Assert.Equal(DotNetOsSupportTier.SupportedLtscOrEnterprise, win10Ltsc.DotNetSupportTier);
+        Assert.True(win10Ltsc.AppLockerEditionSupported);
+
+        // Windows 10 Home 22H2 (19045.5011) -> Honestly flagged as outside official .NET 10 matrix, but AppLocker IS supported after KB5024351
+        var win10HomePatched = OsCompatibilityEvaluator.Evaluate("Windows 10 Home", "Core", 19045, 5011, appIdSvcRunning: true);
+        Assert.Equal(DotNetOsSupportTier.BestEffortUnsupportedWin10Consumer, win10HomePatched.DotNetSupportTier);
+        Assert.True(win10HomePatched.AppLockerEditionSupported);
+        Assert.True(win10HomePatched.Kb5024351RequirementMet);
+
+        // Unpatched Windows 10 Home 2004 (19041.500 < 2728) -> KB5024351 not met
+        var win10HomeOld = OsCompatibilityEvaluator.Evaluate("Windows 10 Home", "Core", 19041, 500, appIdSvcRunning: true);
+        Assert.False(win10HomeOld.Kb5024351RequirementMet);
+        Assert.False(win10HomeOld.AppLockerEditionSupported);
+    }
+
+    private static void TryDeleteDb(string dbPath)
+    {
+        foreach (var path in new[] { dbPath, dbPath + "-wal", dbPath + "-shm" })
+        {
+            if (File.Exists(path)) File.Delete(path);
+        }
     }
 
     private sealed class InMemoryEnforcementAdapter : IWindowsEnforcementAdapter
     {
-        private readonly Dictionary<string, string> _ifeo = new(StringComparer.OrdinalIgnoreCase);
-        private readonly HashSet<string> _ntfsDeny = new(StringComparer.OrdinalIgnoreCase);
+        public string? LocalPolicyXml { get; set; } = "<AppLockerPolicy Version=\"1\" />";
+        public bool AppIdSvcRunning { get; set; } = true;
+        public Dictionary<string, string> IfeoEntries { get; } = new(StringComparer.OrdinalIgnoreCase);
+        public HashSet<string> NtfsEntries { get; } = new(StringComparer.OrdinalIgnoreCase);
 
-        public bool SetIfeoDebugger(string executableName, string blockerExecutablePath)
+        public string? GetLocalAppLockerPolicyXml() => LocalPolicyXml;
+        public string? GetEffectiveAppLockerPolicyXml() => LocalPolicyXml;
+
+        public (bool Success, string Detail) ApplyLocalAppLockerPolicyXml(string policyXml)
         {
-            _ifeo[executableName] = $"\"{blockerExecutablePath}\"";
-            return true;
+            LocalPolicyXml = policyXml;
+            return (true, "Applied in-memory.");
         }
 
-        public bool RemoveIfeoDebugger(string executableName, string expectedBlockerPath) =>
-            _ifeo.Remove(executableName);
-
-        public string? GetIfeoDebugger(string executableName) =>
-            _ifeo.TryGetValue(executableName, out var v) ? v : null;
-
-        public bool SetNtfsExecuteDeny(string executablePath, string childUsername)
+        public (bool Success, string Detail) ClearLocalAppLockerPolicy()
         {
-            _ntfsDeny.Add($"{executablePath}|{childUsername}");
-            return true;
+            LocalPolicyXml = "<AppLockerPolicy Version=\"1\" />";
+            return (true, "Cleared in-memory.");
         }
+
+        public (string Decision, string RawOutput) TestAppLockerPath(string executablePath, string? username)
+        {
+            var (_, denyPaths) = WindowsAppEnforcementEngine.ParseEffectiveAppLockerExeCollection(LocalPolicyXml);
+            var denied = denyPaths.Contains(executablePath.ToLowerInvariant());
+            return (denied ? "DeniedByDefault" : "Allowed", "InMemoryTest");
+        }
+
+        public (string? AuthenticodeSha256Hex, long FileLength) TryGetAppLockerFileHash(string executablePath) => (null, 0);
+        public bool IsAppIdSvcRunning() => AppIdSvcRunning;
+        public (bool Success, string Detail) EnsureAppIdSvcRunning()
+        {
+            AppIdSvcRunning = true;
+            return (true, "Started in-memory.");
+        }
+
+        public string ResolveChildTargetSid(string? childUsername) => "S-1-5-21-1000-2000-3000-1002";
+
+        public OsCompatibilityReport DetectOsCompatibility() =>
+            OsCompatibilityEvaluator.Evaluate("Windows 11 Pro", "Professional", 26100, 2033, AppIdSvcRunning);
+
+        public bool SetNtfsExecuteDeny(string executablePath, string childUsername) =>
+            NtfsEntries.Add($"{executablePath}|{childUsername}");
 
         public bool RemoveNtfsExecuteDeny(string executablePath, string childUsername) =>
-            _ntfsDeny.Remove($"{executablePath}|{childUsername}");
+            NtfsEntries.Remove($"{executablePath}|{childUsername}");
 
         public bool HasNtfsExecuteDeny(string executablePath, string childUsername) =>
-            _ntfsDeny.Contains($"{executablePath}|{childUsername}");
+            NtfsEntries.Contains($"{executablePath}|{childUsername}");
 
-        public (string OsEdition, bool AppLockerSupported) DetectOsEnforcementCapabilities() =>
-            ("Windows 11 Pro (Test)", true);
+        public bool SetExperimentalIfeoDebugger(string executableName, string blockerExecutablePath)
+        {
+            IfeoEntries[executableName] = blockerExecutablePath;
+            return true;
+        }
+
+        public bool RemoveExperimentalIfeoDebugger(string executableName) => IfeoEntries.Remove(executableName);
+        public string? GetExperimentalIfeoDebugger(string executableName) =>
+            IfeoEntries.TryGetValue(executableName, out var v) ? v : null;
     }
 }

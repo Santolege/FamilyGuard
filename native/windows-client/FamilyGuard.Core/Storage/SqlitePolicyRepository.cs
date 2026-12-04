@@ -6,7 +6,8 @@ using Microsoft.Data.Sqlite;
 namespace FamilyGuard.Core.Storage;
 
 /// <summary>
-/// Local-First SQLite repository storing rules, schedules, offline event queue, and audit logs.
+/// Local-First SQLite repository storing rules, schedules, AppLocker baseline backup,
+/// enforcement change history, and offline event queue.
 /// All SQL commands are strictly parameterized. Works 100% autonomously without network access.
 /// </summary>
 public sealed class SqlitePolicyRepository : IDisposable
@@ -30,7 +31,8 @@ public sealed class SqlitePolicyRepository : IDisposable
         {
             DataSource = databasePath,
             Mode = SqliteOpenMode.ReadWriteCreate,
-            Cache = SqliteCacheMode.Shared
+            Cache = SqliteCacheMode.Shared,
+            Pooling = false // Prevents file-handle retention across parallel tests and clean backup/delete
         };
         _connectionString = builder.ToString();
         InitializeSchema();
@@ -41,7 +43,7 @@ public sealed class SqlitePolicyRepository : IDisposable
         var conn = new SqliteConnection(_connectionString);
         conn.Open();
         using var pragma = conn.CreateCommand();
-        pragma.CommandText = "PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON; PRAGMA synchronous = FULL;";
+        pragma.CommandText = "PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON; PRAGMA synchronous = FULL; PRAGMA busy_timeout = 5000;";
         pragma.ExecuteNonQuery();
         return conn;
     }
@@ -56,12 +58,17 @@ public sealed class SqlitePolicyRepository : IDisposable
                 CREATE TABLE IF NOT EXISTS policy_config (
                     id INTEGER PRIMARY KEY CHECK (id = 1),
                     restrictions_enabled INTEGER NOT NULL DEFAULT 1,
+                    enforcement_mode TEXT NOT NULL DEFAULT 'AuditOnly',
+                    enable_ntfs_secondary_layer INTEGER NOT NULL DEFAULT 0,
+                    enable_experimental_ifeo INTEGER NOT NULL DEFAULT 0,
                     daily_gaming_quota_minutes INTEGER NOT NULL DEFAULT 120,
                     used_gaming_minutes_today INTEGER NOT NULL DEFAULT 0,
                     repeated_attempt_threshold INTEGER NOT NULL DEFAULT 3,
                     repeated_attempt_window_minutes INTEGER NOT NULL DEFAULT 15,
                     monitored_child_username TEXT NOT NULL DEFAULT '',
                     weekly_schedule_json TEXT NOT NULL,
+                    applocker_baseline_backup_xml TEXT NULL,
+                    last_applied_policy_hash TEXT NOT NULL DEFAULT '',
                     updated_at TEXT NOT NULL,
                     version INTEGER NOT NULL DEFAULT 1
                 );
@@ -98,29 +105,72 @@ public sealed class SqlitePolicyRepository : IDisposable
                     acked_at TEXT NULL
                 );
 
+                CREATE TABLE IF NOT EXISTS enforcement_history (
+                    id TEXT PRIMARY KEY,
+                    applied_at TEXT NOT NULL,
+                    actor TEXT NOT NULL,
+                    action TEXT NOT NULL,
+                    mode TEXT NOT NULL,
+                    policy_hash TEXT NOT NULL,
+                    succeeded INTEGER NOT NULL,
+                    detail TEXT NOT NULL
+                );
+
                 CREATE INDEX IF NOT EXISTS idx_guard_events_occurred ON guard_events(occurred_at DESC);
                 CREATE INDEX IF NOT EXISTS idx_guard_events_sync ON guard_events(sync_state, occurred_at DESC);
+                CREATE INDEX IF NOT EXISTS idx_enforcement_history_time ON enforcement_history(applied_at DESC);
                 """;
             cmd.ExecuteNonQuery();
 
-            using var check = conn.CreateCommand();
-            check.CommandText = "SELECT COUNT(*) FROM policy_config WHERE id = 1;";
-            var exists = Convert.ToInt64(check.ExecuteScalar()) > 0;
-            if (!exists)
+            // Safe forward migrations for existing Stage 2 databases
+            EnsureColumnExists(conn, "policy_config", "enforcement_mode", "TEXT NOT NULL DEFAULT 'AuditOnly'");
+            EnsureColumnExists(conn, "policy_config", "enable_ntfs_secondary_layer", "INTEGER NOT NULL DEFAULT 0");
+            EnsureColumnExists(conn, "policy_config", "enable_experimental_ifeo", "INTEGER NOT NULL DEFAULT 0");
+            EnsureColumnExists(conn, "policy_config", "applocker_baseline_backup_xml", "TEXT NULL");
+            EnsureColumnExists(conn, "policy_config", "last_applied_policy_hash", "TEXT NOT NULL DEFAULT ''");
+
+            EnsureDefaultPolicyRow(conn);
+        }
+    }
+
+    private static void EnsureColumnExists(SqliteConnection conn, string table, string column, string definition)
+    {
+        using var check = conn.CreateCommand();
+        check.CommandText = $"PRAGMA table_info({table});";
+        using var reader = check.ExecuteReader();
+        while (reader.Read())
+        {
+            if (string.Equals(reader.GetString(1), column, StringComparison.OrdinalIgnoreCase))
             {
-                var scheduleJson = JsonSerializer.Serialize(PolicyEngine.CreateDefaultWeeklySchedule(), JsonOpts);
-                using var ins = conn.CreateCommand();
-                ins.CommandText = """
-                    INSERT INTO policy_config (
-                        id, restrictions_enabled, daily_gaming_quota_minutes, used_gaming_minutes_today,
-                        repeated_attempt_threshold, repeated_attempt_window_minutes, monitored_child_username,
-                        weekly_schedule_json, updated_at, version
-                    ) VALUES (1, 1, 120, 0, 3, 15, '', $sched, $now, 1);
-                    """;
-                ins.Parameters.AddWithValue("$sched", scheduleJson);
-                ins.Parameters.AddWithValue("$now", DateTimeOffset.UtcNow.ToString("O"));
-                ins.ExecuteNonQuery();
+                return;
             }
+        }
+
+        using var alter = conn.CreateCommand();
+        alter.CommandText = $"ALTER TABLE {table} ADD COLUMN {column} {definition};";
+        alter.ExecuteNonQuery();
+    }
+
+    private static void EnsureDefaultPolicyRow(SqliteConnection conn)
+    {
+        using var check = conn.CreateCommand();
+        check.CommandText = "SELECT COUNT(*) FROM policy_config WHERE id = 1;";
+        var exists = Convert.ToInt64(check.ExecuteScalar()) > 0;
+        if (!exists)
+        {
+            var scheduleJson = JsonSerializer.Serialize(PolicyEngine.CreateDefaultWeeklySchedule(), JsonOpts);
+            using var ins = conn.CreateCommand();
+            ins.CommandText = """
+                INSERT INTO policy_config (
+                    id, restrictions_enabled, enforcement_mode, enable_ntfs_secondary_layer,
+                    enable_experimental_ifeo, daily_gaming_quota_minutes, used_gaming_minutes_today,
+                    repeated_attempt_threshold, repeated_attempt_window_minutes, monitored_child_username,
+                    weekly_schedule_json, last_applied_policy_hash, updated_at, version
+                ) VALUES (1, 1, 'AuditOnly', 0, 0, 120, 0, 3, 15, '', $sched, '', $now, 1);
+                """;
+            ins.Parameters.AddWithValue("$sched", scheduleJson);
+            ins.Parameters.AddWithValue("$now", DateTimeOffset.UtcNow.ToString("O"));
+            ins.ExecuteNonQuery();
         }
     }
 
@@ -148,13 +198,26 @@ public sealed class SqlitePolicyRepository : IDisposable
         lock (_syncLock)
         {
             using var conn = OpenConnection();
+            EnsureDefaultPolicyRow(conn);
             using var cmd = conn.CreateCommand();
             cmd.CommandText = "SELECT * FROM policy_config WHERE id = 1;";
             using var reader = cmd.ExecuteReader();
-            reader.Read();
+            if (!reader.Read())
+            {
+                return new PolicyConfig { WeeklySchedule = PolicyEngine.CreateDefaultWeeklySchedule() };
+            }
+
+            var modeRaw = reader.GetString(reader.GetOrdinal("enforcement_mode"));
+            var parsedMode = Enum.TryParse<EnforcementMode>(modeRaw, true, out var em)
+                ? em
+                : EnforcementMode.AuditOnly;
+
             return new PolicyConfig
             {
                 RestrictionsEnabled = reader.GetInt32(reader.GetOrdinal("restrictions_enabled")) == 1,
+                EnforcementMode = parsedMode,
+                EnableNtfsSecondaryLayer = reader.GetInt32(reader.GetOrdinal("enable_ntfs_secondary_layer")) == 1,
+                EnableExperimentalIfeo = reader.GetInt32(reader.GetOrdinal("enable_experimental_ifeo")) == 1,
                 DailyGamingQuotaMinutes = reader.GetInt32(reader.GetOrdinal("daily_gaming_quota_minutes")),
                 UsedGamingMinutesToday = reader.GetInt32(reader.GetOrdinal("used_gaming_minutes_today")),
                 RepeatedAttemptThreshold = reader.GetInt32(reader.GetOrdinal("repeated_attempt_threshold")),
@@ -173,11 +236,15 @@ public sealed class SqlitePolicyRepository : IDisposable
         lock (_syncLock)
         {
             using var conn = OpenConnection();
+            EnsureDefaultPolicyRow(conn);
             using var cmd = conn.CreateCommand();
             var now = DateTimeOffset.UtcNow;
             cmd.CommandText = """
                 UPDATE policy_config SET
                     restrictions_enabled = $enabled,
+                    enforcement_mode = $mode,
+                    enable_ntfs_secondary_layer = $ntfs,
+                    enable_experimental_ifeo = $ifeo,
                     daily_gaming_quota_minutes = $quota,
                     used_gaming_minutes_today = $used,
                     repeated_attempt_threshold = $thresh,
@@ -189,6 +256,9 @@ public sealed class SqlitePolicyRepository : IDisposable
                 WHERE id = 1;
                 """;
             cmd.Parameters.AddWithValue("$enabled", updated.RestrictionsEnabled ? 1 : 0);
+            cmd.Parameters.AddWithValue("$mode", updated.EnforcementMode.ToString());
+            cmd.Parameters.AddWithValue("$ntfs", updated.EnableNtfsSecondaryLayer ? 1 : 0);
+            cmd.Parameters.AddWithValue("$ifeo", updated.EnableExperimentalIfeo ? 1 : 0);
             cmd.Parameters.AddWithValue("$quota", Math.Clamp(updated.DailyGamingQuotaMinutes, 15, 1440));
             cmd.Parameters.AddWithValue("$used", Math.Max(0, updated.UsedGamingMinutesToday));
             cmd.Parameters.AddWithValue("$thresh", Math.Clamp(updated.RepeatedAttemptThreshold, 2, 20));
@@ -198,6 +268,114 @@ public sealed class SqlitePolicyRepository : IDisposable
             cmd.Parameters.AddWithValue("$now", now.ToString("O"));
             cmd.ExecuteNonQuery();
             return GetPolicy();
+        }
+    }
+
+    /// <summary>
+    /// Stores the pre-FamilyGuard AppLocker local policy XML ONCE so rollback always returns
+    /// to the exact state that existed before FamilyGuard touched AppLocker.
+    /// </summary>
+    public bool SaveAppLockerBaselineIfAbsent(string baselineXml)
+    {
+        lock (_syncLock)
+        {
+            using var conn = OpenConnection();
+            EnsureDefaultPolicyRow(conn);
+            using var cmd = conn.CreateCommand();
+            cmd.CommandText = """
+                UPDATE policy_config
+                SET applocker_baseline_backup_xml = $xml
+                WHERE id = 1 AND (applocker_baseline_backup_xml IS NULL OR applocker_baseline_backup_xml = '');
+                """;
+            cmd.Parameters.AddWithValue("$xml", baselineXml);
+            return cmd.ExecuteNonQuery() > 0;
+        }
+    }
+
+    public string? GetAppLockerBaseline()
+    {
+        lock (_syncLock)
+        {
+            using var conn = OpenConnection();
+            using var cmd = conn.CreateCommand();
+            cmd.CommandText = "SELECT applocker_baseline_backup_xml FROM policy_config WHERE id = 1;";
+            var value = cmd.ExecuteScalar();
+            return value is null || value == DBNull.Value ? null : value.ToString();
+        }
+    }
+
+    public string GetLastAppliedPolicyHash()
+    {
+        lock (_syncLock)
+        {
+            using var conn = OpenConnection();
+            using var cmd = conn.CreateCommand();
+            cmd.CommandText = "SELECT last_applied_policy_hash FROM policy_config WHERE id = 1;";
+            return cmd.ExecuteScalar()?.ToString() ?? string.Empty;
+        }
+    }
+
+    public void UpdateLastAppliedPolicyHash(string policyHash)
+    {
+        lock (_syncLock)
+        {
+            using var conn = OpenConnection();
+            using var cmd = conn.CreateCommand();
+            cmd.CommandText = "UPDATE policy_config SET last_applied_policy_hash = $hash WHERE id = 1;";
+            cmd.Parameters.AddWithValue("$hash", policyHash);
+            cmd.ExecuteNonQuery();
+        }
+    }
+
+    public void RecordEnforcementHistory(EnforcementHistoryEntry entry)
+    {
+        lock (_syncLock)
+        {
+            using var conn = OpenConnection();
+            using var cmd = conn.CreateCommand();
+            cmd.CommandText = """
+                INSERT OR REPLACE INTO enforcement_history (
+                    id, applied_at, actor, action, mode, policy_hash, succeeded, detail
+                ) VALUES ($id, $at, $actor, $action, $mode, $hash, $ok, $detail);
+                """;
+            cmd.Parameters.AddWithValue("$id", entry.Id);
+            cmd.Parameters.AddWithValue("$at", entry.AppliedAt.ToString("O"));
+            cmd.Parameters.AddWithValue("$actor", entry.Actor);
+            cmd.Parameters.AddWithValue("$action", entry.Action);
+            cmd.Parameters.AddWithValue("$mode", entry.Mode.ToString());
+            cmd.Parameters.AddWithValue("$hash", entry.PolicyHash);
+            cmd.Parameters.AddWithValue("$ok", entry.Succeeded ? 1 : 0);
+            cmd.Parameters.AddWithValue("$detail", entry.Detail);
+            cmd.ExecuteNonQuery();
+        }
+    }
+
+    public List<EnforcementHistoryEntry> GetEnforcementHistory(int limit = 50)
+    {
+        lock (_syncLock)
+        {
+            var list = new List<EnforcementHistoryEntry>();
+            using var conn = OpenConnection();
+            using var cmd = conn.CreateCommand();
+            cmd.CommandText = "SELECT * FROM enforcement_history ORDER BY applied_at DESC LIMIT $limit;";
+            cmd.Parameters.AddWithValue("$limit", Math.Clamp(limit, 1, 200));
+            using var r = cmd.ExecuteReader();
+            while (r.Read())
+            {
+                var mode = Enum.TryParse<EnforcementMode>(r.GetString(r.GetOrdinal("mode")), true, out var em)
+                    ? em
+                    : EnforcementMode.AuditOnly;
+                list.Add(new EnforcementHistoryEntry(
+                    Id: r.GetString(r.GetOrdinal("id")),
+                    AppliedAt: DateTimeOffset.Parse(r.GetString(r.GetOrdinal("applied_at"))),
+                    Actor: r.GetString(r.GetOrdinal("actor")),
+                    Action: r.GetString(r.GetOrdinal("action")),
+                    Mode: mode,
+                    PolicyHash: r.GetString(r.GetOrdinal("policy_hash")),
+                    Succeeded: r.GetInt32(r.GetOrdinal("succeeded")) == 1,
+                    Detail: r.GetString(r.GetOrdinal("detail"))));
+            }
+            return list;
         }
     }
 
@@ -422,6 +600,7 @@ public sealed class SqlitePolicyRepository : IDisposable
 
     public void Dispose()
     {
-        SqliteConnection.ClearAllPools();
+        // Pooling is disabled per-repository, so disposing connections releases OS handles cleanly
+        // without interfering with other repositories in parallel unit tests.
     }
 }

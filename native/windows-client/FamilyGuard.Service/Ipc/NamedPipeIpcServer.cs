@@ -9,6 +9,7 @@ using FamilyGuard.Core.Ipc;
 using FamilyGuard.Core.Models;
 using FamilyGuard.Core.Storage;
 using FamilyGuard.Service.Enforcement;
+using FamilyGuard.Service.Monitoring;
 using FamilyGuard.Service.Security;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
@@ -16,9 +17,9 @@ using Microsoft.Extensions.Logging;
 namespace FamilyGuard.Service.Ipc;
 
 /// <summary>
-/// ACL-protected Named Pipe server bridging Session 0 (FamilyGuardService) and Session 1 (FamilyGuard.UI / FamilyGuard.Blocker).
-/// Every write/policy mutation impersonates the pipe client token and verifies Administrator privileges.
-/// Standard child accounts can only query status or report a pre-execution block notice — never alter rules.
+/// ACL-protected Named Pipe server bridging Session 0 (FamilyGuardService) and Session 1 (FamilyGuard.UI).
+/// Every configuration or policy mutation impersonates the client pipe token via RunAsClient()
+/// and strictly requires WindowsBuiltInRole.Administrator.
 /// </summary>
 [SupportedOSPlatform("windows")]
 public sealed class NamedPipeIpcServer : BackgroundService
@@ -26,6 +27,7 @@ public sealed class NamedPipeIpcServer : BackgroundService
     private readonly SqlitePolicyRepository _repo;
     private readonly WindowsAppEnforcementEngine _enforcement;
     private readonly IWindowsEnforcementAdapter _adapter;
+    private readonly EtwProcessMonitorService _etwMonitor;
     private readonly ServiceSecurityManager _security;
     private readonly ILogger<NamedPipeIpcServer> _logger;
     private static readonly JsonSerializerOptions JsonOpts = new(JsonSerializerDefaults.Web);
@@ -34,12 +36,14 @@ public sealed class NamedPipeIpcServer : BackgroundService
         SqlitePolicyRepository repo,
         WindowsAppEnforcementEngine enforcement,
         IWindowsEnforcementAdapter adapter,
+        EtwProcessMonitorService etwMonitor,
         ServiceSecurityManager security,
         ILogger<NamedPipeIpcServer> logger)
     {
         _repo = repo;
         _enforcement = enforcement;
         _adapter = adapter;
+        _etwMonitor = etwMonitor;
         _security = security;
         _logger = logger;
     }
@@ -59,8 +63,8 @@ public sealed class NamedPipeIpcServer : BackgroundService
                 new SecurityIdentifier(WellKnownSidType.BuiltinAdministratorsSid, null),
                 PipeAccessRights.FullControl,
                 AccessControlType.Allow));
-            // Allow standard users to connect ONLY for read-only status & blocker telemetry;
-            // write commands strictly check WindowsBuiltInRole.Administrator via RunAsClient().
+            // Standard users may connect ONLY for read-only status (GET_STATE);
+            // all write/enforcement mutations strictly enforce WindowsBuiltInRole.Administrator via RunAsClient().
             pipeSecurity.AddAccessRule(new PipeAccessRule(
                 new SecurityIdentifier(WellKnownSidType.AuthenticatedUserSid, null),
                 PipeAccessRights.ReadWrite,
@@ -88,8 +92,9 @@ public sealed class NamedPipeIpcServer : BackgroundService
             }
             catch (Exception ex)
             {
-                _logger.LogError(ex, "IPC pipe accept error.");
+                _logger.LogError(ex, "IPC pipe accept error; backing off 500ms.");
                 await pipe.DisposeAsync();
+                await Task.Delay(500, stoppingToken);
             }
         }
     }
@@ -106,10 +111,20 @@ public sealed class NamedPipeIpcServer : BackgroundService
                 var line = await reader.ReadLineAsync(ct);
                 if (string.IsNullOrWhiteSpace(line)) return;
 
-                var request = JsonSerializer.Deserialize<IpcRequest>(line, JsonOpts);
-                if (request is null)
+                IpcRequest? request;
+                try
                 {
-                    await writer.WriteLineAsync(JsonSerializer.Serialize(new IpcResponse(false, "Invalid IPC JSON."), JsonOpts));
+                    request = JsonSerializer.Deserialize<IpcRequest>(line, JsonOpts);
+                }
+                catch (JsonException)
+                {
+                    await writer.WriteLineAsync(JsonSerializer.Serialize(new IpcResponse(false, "Malformed IPC JSON."), JsonOpts));
+                    return;
+                }
+
+                if (request is null || string.IsNullOrWhiteSpace(request.Command))
+                {
+                    await writer.WriteLineAsync(JsonSerializer.Serialize(new IpcResponse(false, "Empty IPC command."), JsonOpts));
                     return;
                 }
 
@@ -140,11 +155,9 @@ public sealed class NamedPipeIpcServer : BackgroundService
             return BuildDashboardState();
         }
 
-        if (req.Command == "LOG_IFEO_BLOCK")
+        if (req.Command == "LOG_EXPERIMENTAL_IFEO_BLOCK" || req.Command == "LOG_IFEO_BLOCK")
         {
-            var payload = string.IsNullOrEmpty(req.PayloadJson)
-                ? null
-                : JsonSerializer.Deserialize<LogBlockedAttemptDto>(req.PayloadJson, JsonOpts);
+            var payload = TryDeserialize<LogBlockedAttemptDto>(req.PayloadJson);
             if (payload is not null)
             {
                 _repo.RecordEvent(new GuardEvent
@@ -153,8 +166,8 @@ public sealed class NamedPipeIpcServer : BackgroundService
                     TargetName = payload.ExecutableName,
                     TargetPathOrDomain = payload.ExecutablePath,
                     Decision = "blocked",
-                    ReasonCode = "PRE_EXECUTION_IFEO_BLOCKED",
-                    ReasonDetail = $"Blocked pre-execution via IFEO for user {payload.Username}.",
+                    ReasonCode = "EXPERIMENTAL_IFEO_BLOCKED",
+                    ReasonDetail = $"[Experimental IFEO] Blocked launch for user {payload.Username}.",
                     Severity = "warning",
                     SyncState = "queued_offline"
                 });
@@ -162,7 +175,7 @@ public sealed class NamedPipeIpcServer : BackgroundService
             return new IpcResponse(true);
         }
 
-        // All configuration mutations strictly require Administrator elevation
+        // All configuration, AppLocker policy, and rollback commands strictly require Administrator elevation
         if (!isAdmin)
         {
             _repo.RecordEvent(new GuardEvent
@@ -183,34 +196,64 @@ public sealed class NamedPipeIpcServer : BackgroundService
         {
             case "SAVE_POLICY":
             {
-                var updated = JsonSerializer.Deserialize<PolicyConfig>(req.PayloadJson!, JsonOpts)!;
+                var updated = TryDeserialize<PolicyConfig>(req.PayloadJson);
+                if (updated is null) return new IpcResponse(false, "Invalid PolicyConfig payload.");
+
                 var saved = _repo.SavePolicy(updated);
-                _enforcement.ReconcileAllRules(saved, _repo.GetAllAppRules(), DateTimeOffset.Now);
-                RecordAdminAudit(clientUser, "SAVE_POLICY", $"Restrictions={saved.RestrictionsEnabled}, Quota={saved.DailyGamingQuotaMinutes}m");
+                _etwMonitor.InvalidatePolicyCache();
+                _enforcement.ReconcileAllRules(saved, _repo.GetAllAppRules(), DateTimeOffset.Now, actor: clientUser, forceReapply: true);
+                RecordAdminAudit(clientUser, "SAVE_POLICY",
+                    $"Restrictions={saved.RestrictionsEnabled}, Mode={saved.EnforcementMode}, NTFS={saved.EnableNtfsSecondaryLayer}, Quota={saved.DailyGamingQuotaMinutes}m");
+                return BuildDashboardState();
+            }
+            case "SET_ENFORCEMENT_MODE":
+            {
+                var dto = TryDeserialize<SetEnforcementModeDto>(req.PayloadJson);
+                if (dto is null) return new IpcResponse(false, "Invalid SetEnforcementModeDto payload.");
+
+                var current = _repo.GetPolicy();
+                var saved = _repo.SavePolicy(current with
+                {
+                    RestrictionsEnabled = dto.Mode != EnforcementMode.Disabled,
+                    EnforcementMode = dto.Mode,
+                    EnableNtfsSecondaryLayer = dto.EnableNtfsSecondaryLayer,
+                    EnableExperimentalIfeo = dto.EnableExperimentalIfeo
+                });
+                _etwMonitor.InvalidatePolicyCache();
+                _enforcement.ReconcileAllRules(saved, _repo.GetAllAppRules(), DateTimeOffset.Now, actor: clientUser, forceReapply: true);
+                RecordAdminAudit(clientUser, "SET_ENFORCEMENT_MODE",
+                    $"Switched Windows AppLocker mode -> {dto.Mode} (NtfsSecondary={dto.EnableNtfsSecondaryLayer}, ExperimentalIfeo={dto.EnableExperimentalIfeo})");
                 return BuildDashboardState();
             }
             case "UPSERT_APP":
             {
-                var rule = JsonSerializer.Deserialize<AppRule>(req.PayloadJson!, JsonOpts)!;
+                var rule = TryDeserialize<AppRule>(req.PayloadJson);
+                if (rule is null || string.IsNullOrWhiteSpace(rule.ExecutableName))
+                    return new IpcResponse(false, "Invalid AppRule payload.");
+
                 _repo.UpsertAppRule(rule);
-                _enforcement.ReconcileAllRules(_repo.GetPolicy(), _repo.GetAllAppRules(), DateTimeOffset.Now);
+                _etwMonitor.InvalidatePolicyCache();
+                _enforcement.ReconcileAllRules(_repo.GetPolicy(), _repo.GetAllAppRules(), DateTimeOffset.Now, actor: clientUser, forceReapply: true);
                 RecordAdminAudit(clientUser, "UPSERT_APP", $"{rule.Name} ({rule.ExecutableName}) -> {rule.RuleMode}");
                 return BuildDashboardState();
             }
             case "DELETE_APP":
             {
-                var appId = req.PayloadJson?.Trim('"') ?? string.Empty;
+                var appId = TryDeserialize<string>(req.PayloadJson) ?? req.PayloadJson?.Trim('"') ?? string.Empty;
                 var existing = _repo.GetAllAppRules().FirstOrDefault(a => a.Id == appId);
                 if (existing is not null)
                 {
-                    _repo.DeleteAppRule(appId);
                     var policy = _repo.GetPolicy();
-                    _adapter.RemoveIfeoDebugger(existing.ExecutableName, "FamilyGuard.Blocker.exe");
+                    _repo.DeleteAppRule(appId);
+                    // Clean optional/experimental layers for the deleted app, then re-reconcile AppLocker policy
                     if (!string.IsNullOrWhiteSpace(policy.MonitoredChildUsername))
                     {
                         _adapter.RemoveNtfsExecuteDeny(existing.ExecutablePath, policy.MonitoredChildUsername);
                     }
-                    RecordAdminAudit(clientUser, "DELETE_APP", $"Removed rule and OS locks for {existing.Name}");
+                    _adapter.RemoveExperimentalIfeoDebugger(existing.ExecutableName);
+                    _etwMonitor.InvalidatePolicyCache();
+                    _enforcement.ReconcileAllRules(policy, _repo.GetAllAppRules(), DateTimeOffset.Now, actor: clientUser, forceReapply: true);
+                    RecordAdminAudit(clientUser, "DELETE_APP", $"Removed rule and re-synced Windows AppLocker for {existing.Name}");
                 }
                 return BuildDashboardState();
             }
@@ -230,18 +273,59 @@ public sealed class NamedPipeIpcServer : BackgroundService
                         addedCount++;
                     }
                 }
-                _enforcement.ReconcileAllRules(_repo.GetPolicy(), _repo.GetAllAppRules(), DateTimeOffset.Now);
+                _etwMonitor.InvalidatePolicyCache();
+                _enforcement.ReconcileAllRules(_repo.GetPolicy(), _repo.GetAllAppRules(), DateTimeOffset.Now, actor: clientUser, forceReapply: true);
                 RecordAdminAudit(clientUser, "RESCAN_APPS", $"Discovered {found.Count} executables ({addedCount} new).");
                 return BuildDashboardState();
             }
             case "VERIFY_ENFORCEMENT":
             {
-                _enforcement.ReconcileAllRules(_repo.GetPolicy(), _repo.GetAllAppRules(), DateTimeOffset.Now);
+                _enforcement.ReconcileAllRules(_repo.GetPolicy(), _repo.GetAllAppRules(), DateTimeOffset.Now, actor: clientUser, forceReapply: true);
                 return BuildDashboardState();
+            }
+            case "ROLLBACK_BASELINE":
+            {
+                var policy = _repo.GetPolicy();
+                var apps = _repo.GetAllAppRules();
+                var (ok, detail) = _enforcement.RollbackToBaseline(apps, policy, clientUser);
+                if (!ok)
+                {
+                    return new IpcResponse(false, detail);
+                }
+
+                _repo.SavePolicy(policy with
+                {
+                    RestrictionsEnabled = false,
+                    EnforcementMode = EnforcementMode.Disabled,
+                    EnableNtfsSecondaryLayer = false,
+                    EnableExperimentalIfeo = false
+                });
+                _etwMonitor.InvalidatePolicyCache();
+                return BuildDashboardState();
+            }
+            case "TEST_APPLOCKER_PATH":
+            {
+                var dto = TryDeserialize<TestAppLockerPathDto>(req.PayloadJson);
+                if (dto is null || string.IsNullOrWhiteSpace(dto.ExecutablePath))
+                    return new IpcResponse(false, "ExecutablePath is required.");
+
+                var targetUser = string.IsNullOrWhiteSpace(dto.Username)
+                    ? _repo.GetPolicy().MonitoredChildUsername
+                    : dto.Username;
+                var (decision, raw) = _adapter.TestAppLockerPath(dto.ExecutablePath, targetUser);
+                var result = new AppLockerTestResultDto(dto.ExecutablePath, string.IsNullOrWhiteSpace(targetUser) ? "Everyone" : targetUser, decision, raw);
+                return new IpcResponse(true, null, JsonSerializer.Serialize(result, JsonOpts));
             }
             default:
                 return new IpcResponse(false, $"Unknown IPC command: {req.Command}");
         }
+    }
+
+    private static T? TryDeserialize<T>(string? json)
+    {
+        if (string.IsNullOrWhiteSpace(json)) return default;
+        try { return JsonSerializer.Deserialize<T>(json, JsonOpts); }
+        catch { return default; }
     }
 
     private void RecordAdminAudit(string actor, string action, string detail)
@@ -265,27 +349,36 @@ public sealed class NamedPipeIpcServer : BackgroundService
         var apps = _repo.GetAllAppRules();
         var events = _repo.GetRecentEvents(150);
         var audit = _enforcement.AuditEffectiveEnforcement(policy, apps, DateTimeOffset.Now);
-        var (osEdition, appLockerOk) = _adapter.DetectOsEnforcementCapabilities();
-        var (integrityOk, signedOk, _) = _security.VerifyComponentIntegrity(AppContext.BaseDirectory);
+        var history = _repo.GetEnforcementHistory(30);
+        var compat = _adapter.DetectOsCompatibility();
+        var (integrityOk, signedOk, integrityDetail) = _security.VerifyComponentIntegrity(AppContext.BaseDirectory);
+
+        var summaryParts = new List<string> { $"AppLocker ({policy.EnforcementMode})" };
+        if (policy.EnableNtfsSecondaryLayer) summaryParts.Add("NTFS Execute-Deny (Secondary)");
+        if (policy.EnableExperimentalIfeo) summaryParts.Add("IFEO (Experimental)");
 
         var health = new SystemHealthSnapshot(
-            ClientVersion: "2.0.0-stage2",
+            ClientVersion: "2.1.0-stage2.1",
             DotNetVersion: Environment.Version.ToString(),
-            OsEdition: osEdition,
+            OsEdition: $"{compat.OsProductName} ({compat.EditionId}, build {compat.BuildNumber}.{compat.UpdateBuildRevision})",
             ServiceRunning: true,
             RestrictionsEnabled: policy.RestrictionsEnabled,
+            EnforcementMode: policy.EnforcementMode,
             DatabaseHealthy: _repo.CheckHealth(),
             DatabasePath: _repo.DatabasePath,
             QueuedOfflineEvents: _repo.CountQueuedOfflineEvents(),
             IntegrityVerified: integrityOk,
+            IntegrityStatusDetail: integrityDetail,
             AuthenticodeSigned: signedOk,
-            AppLockerAvailable: appLockerOk,
-            ActiveEnforcementSummary: appLockerOk
-                ? "IFEO + NTFS Execute-Deny ACL + AppLocker Ready"
-                : "IFEO + NTFS Execute-Deny ACL (Cross-Edition Home/Pro)",
+            AppLockerAvailable: compat.AppLockerEditionSupported,
+            AppIdSvcRunning: compat.AppIdSvcRunning,
+            HasBaselineBackup: !string.IsNullOrWhiteSpace(_repo.GetAppLockerBaseline()),
+            LastAppliedPolicyHash: _repo.GetLastAppliedPolicyHash(),
+            ActiveEnforcementSummary: string.Join(" + ", summaryParts),
+            Compatibility: compat,
             CheckedAt: DateTimeOffset.UtcNow);
 
-        var dto = new DashboardStateDto(policy, apps, events, health, audit);
+        var dto = new DashboardStateDto(policy, apps, events, health, audit, history);
         return new IpcResponse(true, null, JsonSerializer.Serialize(dto, JsonOpts));
     }
 }

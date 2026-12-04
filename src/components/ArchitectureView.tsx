@@ -27,9 +27,9 @@ const STACK_ROWS: Record<
   ru: [
     {
       subsystem: '1. Клиент Windows 10/11',
-      tech: 'C# / .NET 10 LTS Windows Service + WPF UI + Blocker',
+      tech: 'C# / .NET 10 LTS Windows Service + WPF UI',
       mechanism:
-        'Предзапусковая блокировка через HKLM IFEO + NTFS Execute-Deny ACL (работает на Home/Pro/Enterprise) + опциональный AppLocker XML; мониторинг в реальном времени через ETW Microsoft-Windows-Kernel-Process; IPC Named Pipes с проверкой прав администратора; Authenticode WinVerifyTrust.',
+        'Основная предзапусковая блокировка через штатный Windows AppLocker (AppIDSvc, AuditOnly → Enforced, все редакции Win 11 и Win 10 2004+ с KB 5024351, резервная копия baseline и откат); строго отделённый мониторинг ETW + Event Log (8003/8004); IPC Named Pipes (Admin ACL). IFEO вынесен в Experimental (выкл.).',
     },
     {
       subsystem: '2. Родительское Android',
@@ -71,9 +71,9 @@ const STACK_ROWS: Record<
   en: [
     {
       subsystem: '1. Windows 10/11 Client',
-      tech: 'C# / .NET 10 LTS Windows Service + WPF UI + Blocker',
+      tech: 'C# / .NET 10 LTS Windows Service + WPF UI',
       mechanism:
-        'Pre-execution blocking via HKLM IFEO + NTFS Execute-Deny ACL (Home/Pro/Enterprise) + optional AppLocker XML; real-time ETW Microsoft-Windows-Kernel-Process monitoring; ACL-protected Named Pipe IPC; Authenticode WinVerifyTrust.',
+        'Primary pre-execution control via native Windows AppLocker (AppIDSvc, AuditOnly → Enforced, all Win 11 editions & Win 10 2004+ with KB 5024351, baseline backup & rollback); strictly separated ETW + AppLocker Event Log (8003/8004) telemetry; Admin-verified Named Pipe IPC. IFEO isolated in Experimental (off by default).',
     },
     {
       subsystem: '2. Android Parent App',
@@ -115,9 +115,9 @@ const STACK_ROWS: Record<
   uk: [
     {
       subsystem: '1. Клієнт Windows 10/11',
-      tech: 'C# / .NET 10 LTS Windows Service + WPF UI + Blocker',
+      tech: 'C# / .NET 10 LTS Windows Service + WPF UI',
       mechanism:
-        'Блокування до запуску через HKLM IFEO + NTFS Execute-Deny ACL (Home/Pro/Enterprise) + опціональний AppLocker XML; ETW Microsoft-Windows-Kernel-Process; Named Pipe IPC з перевіркою прав адміністратора.',
+        'Основне блокування до запуску через штатний Windows AppLocker (AppIDSvc, AuditOnly → Enforced, усі редакції Win 11 та Win 10 2004+ з KB 5024351, резервна копія та відкат); окремий моніторинг ETW + Event Log (8003/8004); Named Pipe IPC (Admin ACL).',
     },
     {
       subsystem: '2. Android для батьків',
@@ -162,15 +162,15 @@ const REPO_TREE = `familyguard/
 ├── native/
 │   ├── windows-client/
 │   │   ├── FamilyGuard.Windows.sln           # Visual Studio Solution (.NET 10 LTS)
-│   │   ├── WINDOWS_SETUP_AND_TEST_GUIDE.md   # SDK, сборка, установка службы и 12 тестов
+│   │   ├── WINDOWS_SETUP_AND_TEST_GUIDE.md   # Сравнение, матрица .NET 10/ОС и тест на ВМ
 │   │   ├── scripts/
-│   │   │   ├── install-service.ps1           # Публикация, NTFS DACL, SCM Recovery
-│   │   │   └── uninstall-service.ps1         # Чистое удаление и возврат IFEO
-│   │   ├── FamilyGuard.Core/                 # PolicyEngine, SqlitePolicyRepository, Scanner, IPC
-│   │   ├── FamilyGuard.Service/              # Session 0: ETW, IFEO+NTFS Enforcement, IPC, Security
-│   │   ├── FamilyGuard.Blocker/              # Pre-execution IFEO notice + IPC logging
-│   │   ├── FamilyGuard.UI/                   # Session 1: WPF Dark Desktop UI (5 sections)
-│   │   └── FamilyGuard.Tests/                # xUnit automated test suite
+│   │   │   ├── install-service.ps1           # AppIDSvc, baseline AppLocker, DACL, SCM Recovery
+│   │   │   └── uninstall-service.ps1         # Чистое удаление и возврат AppLocker baseline
+│   │   ├── FamilyGuard.Core/                 # PolicyEngine, SQLite WAL, OsCompatibilityEvaluator
+│   │   ├── FamilyGuard.Service/              # Session 0: AppLocker Engine, ETW+8003/8004, IPC
+│   │   ├── FamilyGuard.UI/                   # Session 1: WPF Dark Desktop UI (AuditOnly/Enforced/Rollback)
+│   │   ├── FamilyGuard.Tests/                # xUnit unit + isolated Windows VM integration tests
+│   │   └── FamilyGuard.Blocker/              # [Experimental / Disabled by default] IFEO stub
 │   ├── shared-protocol/                      # schema.sql + familyguard_v1.proto
 │   ├── android-parent/                       # Kotlin Keystore Ed25519 + NSD mDNS
 │   └── ios-parent/                           # SwiftUI CryptoKit + Bonjour NWBrowser
@@ -180,30 +180,30 @@ const REPO_TREE = `familyguard/
 const ROADMAP: Record<Locale, Array<{ stage: string; title: string; status: string; detail: string }>> = {
   ru: [
     { stage: 'Этап 1', title: 'Архитектура, БД, криптография и ядро', status: 'Выполнено (проверено)', detail: 'Схема SQLite, Protobuf v3, движок политик, Ed25519, офлайн-очередь и веб-консоль.' },
-    { stage: 'Этап 2', title: 'Windows Client (.NET 10 LTS)', status: 'Реализовано (тест на Windows)', detail: 'Полное решение .sln: Windows Service (ETW, IFEO + NTFS Execute-Deny ACL, Named Pipe IPC, WinVerifyTrust), WPF UI, Blocker, xUnit и PowerShell-скрипты.' },
+    { stage: 'Этап 2.1', title: 'Windows Client (.NET 10 LTS · AppLocker)', status: 'Реализовано (тест на ВМ Windows)', detail: 'Штатный Windows AppLocker (AuditOnly → Enforced, baseline-откат), отдельный ETW + 8003/8004 мониторинг, оценка совместимости ОС, WPF UI и xUnit/VM-тесты.' },
     { stage: 'Этап 3', title: 'Android Parent App', status: 'Криптомодуль готов', detail: 'Сборка экранов Jetpack Compose, QR-сканера CameraX и локальной БД Room/SQLCipher.' },
     { stage: 'Этап 4', title: 'iOS Parent App', status: 'Криптомодуль готов', detail: 'Сборка SwiftUI-интерфейса, AVFoundation QR-сопряжения и Bonjour mTLS-клиента.' },
     { stage: 'Этап 5', title: 'Синхронизация LAN + WireGuard', status: 'Протокол проверен', detail: 'Очередь с UUID-дедупликацией и ACK; интеграция конфигов WireGuard.' },
     { stage: 'Этап 6', title: 'Лицензирование и самозащита', status: 'Ядро проверено', detail: 'Подписанный .fglic, необратимый SHA-256 отпечаток, Authenticode и NTFS DACL.' },
-    { stage: 'Этап 7', title: 'Приёмочное тестирование (12 сценариев)', status: 'Инструкция + xUnit готовы', detail: 'Автоматические тесты + пошаговая проверка всех 12 сценариев на Windows 10/11.' },
+    { stage: 'Этап 7', title: 'Приёмочное тестирование на ВМ Windows', status: 'xUnit + план ВМ готовы', detail: 'Проверка на изолированной ВМ со снимком: AuditOnly (8003) → Enforced (8004) → откат.' },
   ],
   en: [
     { stage: 'Stage 1', title: 'Architecture, DB, Crypto & Core Engine', status: 'Completed (Verified)', detail: 'SQLite schema, Protobuf v3, policy engine, Ed25519, offline queue, and web console.' },
-    { stage: 'Stage 2', title: 'Windows Client (.NET 10 LTS)', status: 'Implemented (Verify on Windows)', detail: 'Full .sln: Windows Service (ETW, IFEO + NTFS Execute-Deny ACL, Named Pipe IPC, WinVerifyTrust), WPF UI, Blocker, xUnit, and PowerShell scripts.' },
+    { stage: 'Stage 2.1', title: 'Windows Client (.NET 10 LTS · AppLocker)', status: 'Implemented (Verify on Windows VM)', detail: 'Native Windows AppLocker (AuditOnly → Enforced, baseline rollback), decoupled ETW + 8003/8004 telemetry, OS compatibility evaluator, WPF UI, and xUnit/VM tests.' },
     { stage: 'Stage 3', title: 'Android Parent App', status: 'Crypto Module Ready', detail: 'Jetpack Compose screens, CameraX QR pairing, and Room/SQLCipher local storage.' },
     { stage: 'Stage 4', title: 'iOS Parent App', status: 'Crypto Module Ready', detail: 'SwiftUI interface, AVFoundation QR pairing, and Network.framework mTLS client.' },
     { stage: 'Stage 5', title: 'LAN + WireGuard Sync', status: 'Protocol Verified', detail: 'Idempotent UUID outbox & ACK verified in core; WireGuard tunnel profile onboarding.' },
     { stage: 'Stage 6', title: 'Licensing & Tamper Protection', status: 'Core Verified', detail: 'Signed .fglic, irreversible SHA-256 hardware digest, Authenticode, and NTFS DACL hardening.' },
-    { stage: 'Stage 7', title: 'Acceptance Testing (12 Scenarios)', status: 'xUnit + Guide Ready', detail: 'Automated xUnit suite + step-by-step manual verification checklist for Windows 10/11.' },
+    { stage: 'Stage 7', title: 'Windows VM Acceptance Testing', status: 'xUnit + VM Guide Ready', detail: 'Snapshot-backed Windows VM validation: AuditOnly (8003) → Enforced (8004) → clean rollback.' },
   ],
   uk: [
     { stage: 'Етап 1', title: 'Архітектура, БД, криптографія та ядро', status: 'Виконано (перевірено)', detail: 'Схема SQLite, Protobuf v3, рушій політик, Ed25519 та офлайн-черга.' },
-    { stage: 'Етап 2', title: 'Windows Client (.NET 10 LTS)', status: 'Реалізовано (тест на Windows)', detail: 'Повне рішення .sln: Windows Service (ETW, IFEO + NTFS Execute-Deny ACL, IPC, WinVerifyTrust), WPF UI, Blocker, xUnit та PowerShell.' },
+    { stage: 'Етап 2.1', title: 'Windows Client (.NET 10 LTS · AppLocker)', status: 'Реалізовано (тест на ВМ Windows)', detail: 'Штатний Windows AppLocker (AuditOnly → Enforced, відкат baseline), окремий ETW + 8003/8004, оцінка сумісності ОС, WPF UI та xUnit/ВМ-тести.' },
     { stage: 'Етап 3', title: 'Android Parent App', status: 'Криптомодуль готовий', detail: 'Екрани Jetpack Compose, QR-сканер і локальна БД Room/SQLCipher.' },
     { stage: 'Етап 4', title: 'iOS Parent App', status: 'Криптомодуль готовий', detail: 'Інтерфейс SwiftUI, QR-спарення та Bonjour mTLS.' },
     { stage: 'Етап 5', title: 'Синхронізація LAN + WireGuard', status: 'Протокол перевірено', detail: 'Ідемпотентна черга з UUID-дедуплікацією та ACK.' },
     { stage: 'Етап 6', title: 'Ліцензування та самозахист', status: 'Ядро перевірено', detail: 'Підписаний .fglic, незворотний SHA-256 відбиток, Authenticode та NTFS DACL.' },
-    { stage: 'Етап 7', title: 'Приймальне тестування (12 сценаріїв)', status: 'xUnit + Інструкція готові', detail: 'Автоматичні xUnit-тести та ручна перевірка 12 сценаріїв на Windows 10/11.' },
+    { stage: 'Етап 7', title: 'Приймальне тестування на ВМ Windows', status: 'xUnit + план ВМ готові', detail: 'Перевірка на ізольованій ВМ зі знімком: AuditOnly (8003) → Enforced (8004) → відкат.' },
   ],
 };
 
@@ -287,11 +287,11 @@ export const ArchitectureView: React.FC<ArchitectureViewProps> = ({ t, locale, o
                 </p>
                 <p className="flex items-start justify-between gap-2">
                   <span className="text-[#94A3B8]">Pre-Exec Block</span>
-                  <span className="font-mono text-right">IFEO + NTFS Deny ACL</span>
+                  <span className="font-mono text-right">AppLocker (Audit → Enforced)</span>
                 </p>
                 <p className="flex items-start justify-between gap-2">
                   <span className="text-[#94A3B8]">Process Monitor</span>
-                  <span className="font-mono text-right">ETW Kernel-Process</span>
+                  <span className="font-mono text-right">ETW + Event 8003/8004</span>
                 </p>
                 <p className="flex items-start justify-between gap-2">
                   <span className="text-[#94A3B8]">IPC / Storage</span>

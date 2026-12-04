@@ -41,8 +41,15 @@ public partial class MainWindow : Window
         if (_state is null) return;
 
         KpiServiceStatus.Text = _state.Health.ServiceRunning ? "Работает (Session 0)" : "Остановлена";
-        KpiRestrictionsStatus.Text = _state.Policy.RestrictionsEnabled ? "Ограничения включены" : "Ограничения на паузе";
-        KpiDetectedCount.Text = _state.Apps.Count.ToString();
+        KpiRestrictionsStatus.Text = _state.Policy.RestrictionsEnabled ? "Ограничения включены" : "Ограничения отключены";
+        KpiEnforcementMode.Text = _state.Health.EnforcementMode switch
+        {
+            EnforcementMode.AuditOnly => "AuditOnly (Аудит)",
+            EnforcementMode.Enforced => "Enforced (Блок)",
+            _ => "Disabled (Откл.)"
+        };
+        KpiAppIdSvcStatus.Text = _state.Health.AppIdSvcRunning ? "AppIDSvc: Запущена" : "AppIDSvc: ОСТАНОВЛЕНА";
+        KpiDetectedCount.Text = $"Всего приложений: {_state.Apps.Count}";
         KpiAllowedCount.Text = _state.Apps.Count(a => a.RuleMode == AppRuleMode.Whitelist).ToString();
         KpiBlockedCount.Text = _state.Apps.Count(a => a.RuleMode == AppRuleMode.Blacklist).ToString();
 
@@ -64,20 +71,24 @@ public partial class MainWindow : Window
         }
         DailyQuotaBox.Text = _state.Policy.DailyGamingQuotaMinutes.ToString();
         ChildAccountBox.Text = _state.Policy.MonitoredChildUsername;
+        NtfsSecondaryCheckBox.IsChecked = _state.Policy.EnableNtfsSecondaryLayer;
 
+        var compat = _state.Health.Compatibility;
         SysServiceLine.Text = $"Windows Service: {(_state.Health.ServiceRunning ? "Running" : "Stopped")} · ОС: {_state.Health.OsEdition}";
+        SysCompatLine.Text = $"Матрица совместимости (.NET 10 / AppLocker): [{compat.DotNetSupportTier}] {compat.Summary}";
+        SysCompatRecLine.Text = $"Рекомендация: {compat.Recommendation}";
         SysDbLine.Text = $"SQLite база данных: {(_state.Health.DatabaseHealthy ? "OK (WAL)" : "Ошибка")} · {_state.Health.DatabasePath}";
-        SysSyncLine.Text = $"Очередь синхронизации (офлайн): {_state.Health.QueuedOfflineEvents} событий ожидают передачи родителю";
+        SysSyncLine.Text = $"Очередь синхронизации (офлайн): {_state.Health.QueuedOfflineEvents} событий · Резервная копия baseline AppLocker: {(_state.Health.HasBaselineBackup ? "Сохранена" : "Ещё не создавалась")}";
         SysVersionLine.Text = $"Версия клиента: {_state.Health.ClientVersion} · Runtime: .NET {_state.Health.DotNetVersion}";
-        SysEnforcementLine.Text = $"Активные механизмы блокировки: {_state.Health.ActiveEnforcementSummary} (AppLocker={_state.Health.AppLockerAvailable})";
-        SysIntegrityLine.Text = $"Целостность компонентов: {(_state.Health.IntegrityVerified ? "OK" : "НАРУШЕНА")} · Authenticode подпись: {(_state.Health.AuthenticodeSigned ? "Да" : "Не подписано (dev-сборка)")}";
+        SysEnforcementLine.Text = $"Активные механизмы: {_state.Health.ActiveEnforcementSummary} · AppIDSvc={(_state.Health.AppIdSvcRunning ? "Running" : "Stopped")} · KB5024351={compat.Kb5024351RequirementMet}";
+        SysIntegrityLine.Text = $"Целостность: {(_state.Health.IntegrityVerified ? "OK" : "Не подтверждена")} ({_state.Health.IntegrityStatusDetail}) · Authenticode: {(_state.Health.AuthenticodeSigned ? "Подписано" : "Не подписано")}";
 
         ApplyAppFilter();
     }
 
     private void ApplyAppFilter()
     {
-        if (_state is null) return;
+        if (_state is null || AppsGrid is null || AppSearchBox is null || AppModeFilterBox is null) return;
         var q = (AppSearchBox.Text ?? string.Empty).Trim();
         var modeFilter = (AppModeFilterBox.SelectedItem as ComboBoxItem)?.Content?.ToString() ?? "Все";
 
@@ -97,11 +108,49 @@ public partial class MainWindow : Window
     private async void OnRefreshClick(object sender, RoutedEventArgs e) => await LoadStateAsync();
     private void OnAppFilterChanged(object sender, EventArgs e) => ApplyAppFilter();
 
-    private async void OnToggleRestrictionsClick(object sender, RoutedEventArgs e)
+    private async void OnSetAuditModeClick(object sender, RoutedEventArgs e)
     {
         if (_state is null) return;
         await RunAdminActionAsync(() =>
-            _ipc.SavePolicyAsync(_state.Policy with { RestrictionsEnabled = !_state.Policy.RestrictionsEnabled }));
+            _ipc.SetEnforcementModeAsync(EnforcementMode.AuditOnly, enableNtfsSecondary: false, enableExperimentalIfeo: false));
+    }
+
+    private async void OnSetEnforcedModeClick(object sender, RoutedEventArgs e)
+    {
+        if (_state is null) return;
+        var confirm = MessageBox.Show(
+            "Перевести Windows AppLocker из режима аудита в принудительную блокировку (Enforced)?\n\n" +
+            "Рекомендуется сначала проверить события Event ID 8003 в режиме AuditOnly.\n" +
+            "Учётная запись администратора (BUILTIN\\Administrators) всегда остаётся без ограничений.",
+            "Подтверждение режима Enforced",
+            MessageBoxButton.YesNo,
+            MessageBoxImage.Question);
+        if (confirm != MessageBoxResult.Yes) return;
+
+        await RunAdminActionAsync(() =>
+            _ipc.SetEnforcementModeAsync(
+                EnforcementMode.Enforced,
+                enableNtfsSecondary: _state.Policy.EnableNtfsSecondaryLayer,
+                enableExperimentalIfeo: false));
+    }
+
+    private async void OnSetDisabledModeClick(object sender, RoutedEventArgs e)
+    {
+        if (_state is null) return;
+        await RunAdminActionAsync(() =>
+            _ipc.SetEnforcementModeAsync(EnforcementMode.Disabled, enableNtfsSecondary: false, enableExperimentalIfeo: false));
+    }
+
+    private async void OnRollbackBaselineClick(object sender, RoutedEventArgs e)
+    {
+        var confirm = MessageBox.Show(
+            "Восстановить исходную локальную политику Windows AppLocker (до установки FamilyGuard) и удалить все дополнительные ограничения?",
+            "Откат системных политик",
+            MessageBoxButton.YesNo,
+            MessageBoxImage.Warning);
+        if (confirm != MessageBoxResult.Yes) return;
+
+        await RunAdminActionAsync(() => _ipc.RollbackBaselineAsync());
     }
 
     private async void OnRescanAppsClick(object sender, RoutedEventArgs e) =>
@@ -132,6 +181,32 @@ public partial class MainWindow : Window
 
     private async void OnSetSelectedScheduleClick(object sender, RoutedEventArgs e) =>
         await UpdateSelectedAppModeAsync(AppRuleMode.Schedule);
+
+    private async void OnTestSelectedAppLockerClick(object sender, RoutedEventArgs e)
+    {
+        if (AppsGrid.SelectedItem is not AppRule selected)
+        {
+            MessageBox.Show("Выберите приложение в таблице для проверки Test-AppLockerPolicy.", "FamilyGuard", MessageBoxButton.OK, MessageBoxImage.Information);
+            return;
+        }
+
+        try
+        {
+            var result = await _ipc.TestAppLockerPathAsync(selected.ExecutablePath, _state?.Policy.MonitoredChildUsername);
+            MessageBox.Show(
+                $"Файл: {result.ExecutablePath}\n" +
+                $"Учётная запись: {result.EvaluatedUser}\n" +
+                $"Вердикт Windows AppLocker: {result.PolicyDecision}\n\n" +
+                $"Ответ ОС: {result.RawOutput}",
+                "Проверка Test-AppLockerPolicy",
+                MessageBoxButton.OK,
+                MessageBoxImage.Information);
+        }
+        catch (Exception ex)
+        {
+            MessageBox.Show($"Ошибка проверки AppLocker: {ex.Message}", "FamilyGuard", MessageBoxButton.OK, MessageBoxImage.Warning);
+        }
+    }
 
     private async Task UpdateSelectedAppModeAsync(AppRuleMode mode)
     {
@@ -170,7 +245,9 @@ public partial class MainWindow : Window
         {
             WeeklySchedule = schedule,
             DailyGamingQuotaMinutes = Math.Clamp(quota, 15, 1440),
-            MonitoredChildUsername = ChildAccountBox.Text.Trim()
+            MonitoredChildUsername = ChildAccountBox.Text.Trim(),
+            EnableNtfsSecondaryLayer = NtfsSecondaryCheckBox.IsChecked == true,
+            EnableExperimentalIfeo = false // Never auto-enable experimental IFEO from standard schedule UI
         }));
     }
 
@@ -180,7 +257,7 @@ public partial class MainWindow : Window
         {
             _state = await action();
             RenderState();
-            StatusBannerText.Text = $"Применено · Версия политики v{_state.Policy.Version}";
+            StatusBannerText.Text = $"Применено · Режим {_state.Health.EnforcementMode} · Политика v{_state.Policy.Version}";
         }
         catch (UnauthorizedAccessException ex)
         {

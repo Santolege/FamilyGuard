@@ -43,10 +43,10 @@ const PORT = 3000;
 const NATIVE_ROOT = path.resolve(process.cwd(), 'native');
 
 const NATIVE_CATALOG = [
-  // Stage 2 — Windows Client (.NET 10 LTS)
+  // Stage 2.1 — Windows Client (.NET 10 LTS · AppLocker + ETW)
   {
     id: 'win-guide-md',
-    title: 'Windows 10/11 Setup, Build & 12-Scenario Test Guide',
+    title: 'Windows 10/11 Compatibility, AppLocker & VM Test Guide (Stage 2.1)',
     platform: 'Windows (.NET 10)',
     language: 'markdown',
     relativePath: 'windows-client/WINDOWS_SETUP_AND_TEST_GUIDE.md',
@@ -60,28 +60,28 @@ const NATIVE_CATALOG = [
   },
   {
     id: 'win-install-ps1',
-    title: 'Install Service, ACLs & Recovery (install-service.ps1)',
+    title: 'Install Service, AppIDSvc & Baseline Backup (install-service.ps1)',
     platform: 'Windows (.NET 10)',
     language: 'powershell',
     relativePath: 'windows-client/scripts/install-service.ps1',
   },
   {
     id: 'win-uninstall-ps1',
-    title: 'Clean Admin Uninstaller (uninstall-service.ps1)',
+    title: 'Clean Admin Uninstaller & AppLocker Restore (uninstall-service.ps1)',
     platform: 'Windows (.NET 10)',
     language: 'powershell',
     relativePath: 'windows-client/scripts/uninstall-service.ps1',
   },
   {
     id: 'win-enforcement-cs',
-    title: 'Pre-Execution Blocking Engine (IFEO + NTFS ACL + AppLocker)',
+    title: 'Windows AppLocker Enforcement & Rollback Engine (AuditOnly / Enforced)',
     platform: 'Windows (.NET 10)',
     language: 'csharp',
     relativePath: 'windows-client/FamilyGuard.Service/Enforcement/WindowsAppEnforcementEngine.cs',
   },
   {
     id: 'win-etw-cs',
-    title: 'Real-Time ETW Kernel Process Monitor',
+    title: 'ETW Kernel-Process & AppLocker Event Log (8003/8004) Monitor',
     platform: 'Windows (.NET 10)',
     language: 'csharp',
     relativePath: 'windows-client/FamilyGuard.Service/Monitoring/EtwProcessMonitorService.cs',
@@ -150,6 +150,13 @@ const NATIVE_CATALOG = [
     relativePath: 'windows-client/FamilyGuard.Core/Discovery/InstalledAppScanner.cs',
   },
   {
+    id: 'win-core-compat-cs',
+    title: 'OS & .NET 10 / KB 5024351 Compatibility Evaluator',
+    platform: 'Windows (.NET 10)',
+    language: 'csharp',
+    relativePath: 'windows-client/FamilyGuard.Core/Compatibility/OsCompatibilityEvaluator.cs',
+  },
+  {
     id: 'win-core-ipc-cs',
     title: 'IPC Contracts (IpcContracts.cs)',
     platform: 'Windows (.NET 10)',
@@ -158,7 +165,7 @@ const NATIVE_CATALOG = [
   },
   {
     id: 'win-blocker-cs',
-    title: 'IFEO Pre-Execution Blocker (FamilyGuard.Blocker)',
+    title: '[Experimental / Disabled] IFEO Blocker Stub (FamilyGuard.Blocker)',
     platform: 'Windows (.NET 10)',
     language: 'csharp',
     relativePath: 'windows-client/FamilyGuard.Blocker/Program.cs',
@@ -186,10 +193,17 @@ const NATIVE_CATALOG = [
   },
   {
     id: 'win-tests-cs',
-    title: 'Automated xUnit Test Suite (PolicyAndStorageTests.cs)',
+    title: 'Automated xUnit Unit Tests (PolicyAndStorageTests.cs)',
     platform: 'Windows (.NET 10)',
     language: 'csharp',
     relativePath: 'windows-client/FamilyGuard.Tests/PolicyAndStorageTests.cs',
+  },
+  {
+    id: 'win-vm-tests-cs',
+    title: 'Isolated Windows VM Integration Tests (WindowsVmIntegrationTests.cs)',
+    platform: 'Windows (.NET 10)',
+    language: 'csharp',
+    relativePath: 'windows-client/FamilyGuard.Tests/WindowsVmIntegrationTests.cs',
   },
   // Stage 1 — Shared Protocol & Mobile Modules
   {
