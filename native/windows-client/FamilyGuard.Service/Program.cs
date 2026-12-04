@@ -65,7 +65,8 @@ public static class Program
         builder.Services.AddHostedService(sp => sp.GetRequiredService<EtwProcessMonitorService>());
         builder.Services.AddHostedService<ServiceLifecycleAuditWorker>();
         builder.Services.AddHostedService<NamedPipeIpcServer>();
-        builder.Services.AddHostedService<DomainFilterService>();
+        // Website/domain filtering is not registered until a real DNS/WFP enforcement module exists.
+        // DomainFilterService currently contains domain normalization helpers only.
 
         using var host = builder.Build();
         if (!string.IsNullOrWhiteSpace(aclWarning))
