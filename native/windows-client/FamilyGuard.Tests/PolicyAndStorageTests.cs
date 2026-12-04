@@ -270,6 +270,37 @@ public sealed class PolicyAndStorageTests
         var win10HomeOld = OsCompatibilityEvaluator.Evaluate("Windows 10 Home", "Core", 19041, 500, appIdSvcRunning: true);
         Assert.False(win10HomeOld.Kb5024351RequirementMet);
         Assert.False(win10HomeOld.AppLockerEditionSupported);
+
+        // Windows 10 Education may support AppLocker after the servicing update, but is not
+        // classified as officially supported for .NET 10 on Windows 10.
+        var win10Education = OsCompatibilityEvaluator.Evaluate("Windows 10 Education", "Education", 19045, 5011, appIdSvcRunning: true);
+        Assert.Equal(DotNetOsSupportTier.BestEffortUnsupportedWin10Consumer, win10Education.DotNetSupportTier);
+        Assert.True(win10Education.AppLockerEditionSupported);
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData("not-a-sid")]
+    [InlineData("S-1-5-32-544")]
+    [InlineData("S-1-5-32-545")]
+    [InlineData("S-1-1-0")]
+    [InlineData("S-1-5-11")]
+    public void AppLockerPolicyRejectsMissingInvalidOrBroadTargetSids(string targetSid)
+    {
+        var blocked = new[]
+        {
+            new AppRule
+            {
+                Id = "blocked-test",
+                Name = "Blocked test app",
+                ExecutableName = "blocked.exe",
+                ExecutablePath = @"C:\Games\blocked.exe",
+                RuleMode = AppRuleMode.Blacklist
+            }
+        };
+
+        Assert.Throws<ArgumentException>(() =>
+            WindowsAppEnforcementEngine.BuildAppLockerPolicyXml(blocked, EnforcementMode.Enforced, targetSid));
     }
 
     private static void TryDeleteDb(string dbPath)
