@@ -5,5 +5,6 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <AssemblyName>FamilyGuard.ParentLink</AssemblyName>
   </PropertyGroup>
+  <ItemGroup><PackageReference Include="QRCoder" Version="1.7.0" /></ItemGroup>
   <ItemGroup><Compile Include="../parent-shared/Protocol.cs" Link="Protocol.cs" /></ItemGroup>
 </Project>

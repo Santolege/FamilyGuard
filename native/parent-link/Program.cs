@@ -8,6 +8,29 @@ using FamilyGuard.Parent;
 using Microsoft.AspNetCore.Server.Kestrel.Core;
 
 if (!OperatingSystem.IsWindows()) throw new PlatformNotSupportedException("FamilyGuard Parent Link requires Windows.");
+if (args.Length == 0 && !Console.IsInputRedirected) {
+    var candidates = System.Net.NetworkInformation.NetworkInterface.GetAllNetworkInterfaces()
+        .Where(n => n.OperationalStatus == System.Net.NetworkInformation.OperationalStatus.Up)
+        .SelectMany(n => n.GetIPProperties().UnicastAddresses)
+        .Select(n => n.Address).Where(ip => PrivateAddress(ip) && !IPAddress.IsLoopback(ip)).Distinct().ToArray();
+    Console.WriteLine("FamilyGuard · Подключение родителей");
+    if (candidates.Length == 0) {
+        Console.WriteLine("Подключите компьютер к домашней сети и запустите программу снова.");
+        Console.ReadLine(); return 2;
+    }
+    for (int i = 0; i < candidates.Length; i++) Console.WriteLine($"{i+1}. {candidates[i]}");
+    Console.Write("Выберите адрес домашней сети [1]: ");
+    string? input = Console.ReadLine();
+    int index = 1;
+    if (!string.IsNullOrWhiteSpace(input) && (!int.TryParse(input,out index) || index < 1 || index > candidates.Length)) return 2;
+    bool elevated = new WindowsPrincipal(WindowsIdentity.GetCurrent()).IsInRole(WindowsBuiltInRole.Administrator);
+    bool allow = false;
+    if (elevated) {
+        Console.Write("Разрешить изменение квоты и правил в режиме аудита? [y/N] ");
+        allow = string.Equals(Console.ReadLine()?.Trim(),"y",StringComparison.OrdinalIgnoreCase);
+    } else Console.WriteLine("Для управления запустите шлюз от имени администратора.");
+    args = allow ? [candidates[index-1].ToString(),"--manage"] : [candidates[index-1].ToString()];
+}
 if (args.Length is < 1 or > 2 || (args.Length == 2 && args[1] != "--manage") ||
     !IPAddress.TryParse(args[0], out var address) || !PrivateAddress(address)) {
     Console.Error.WriteLine("FamilyGuard.ParentLink.exe <private LAN IPv4 address> [--manage]");
@@ -90,7 +113,28 @@ app.MapPost("/v1/change", async (HttpRequest http, CancellationToken ct) => {
 await app.StartAsync();
 Console.WriteLine("FamilyGuard Parent Link — " + (manage ? "monitoring and audit policy management" : "monitoring"));
 Console.WriteLine("Private pairing string (paste into the parent's phone):");
-Console.WriteLine($"FG1|{address}|{pin}|{token}");
+var pairing = $"FG1|{address}|{pin}|{token}";
+Console.WriteLine(pairing);
+if (!Console.IsOutputRedirected) {
+    Console.WriteLine("Сканируйте QR камерой телефона, скопируйте текст и вставьте в FamilyGuard.");
+    using var qr = QRCoder.QRCodeGenerator.GenerateQrCode(pairing, QRCoder.QRCodeGenerator.ECCLevel.M);
+    var rows = qr.ModuleMatrix;
+    var oldForeground = Console.ForegroundColor;
+    var oldBackground = Console.BackgroundColor;
+    try {
+        Console.OutputEncoding = System.Text.Encoding.UTF8;
+        Console.ForegroundColor = ConsoleColor.Black;
+        Console.BackgroundColor = ConsoleColor.White;
+        for (int y = 0; y < rows.Count; y += 2) {
+            var line = new char[rows.Count];
+            for (int x = 0; x < rows.Count; x++) {
+                bool upper = rows[y][x], lower = y + 1 < rows.Count && rows[y+1][x];
+                line[x] = (upper,lower) switch { (true,true) => '█', (true,false) => '▀', (false,true) => '▄', _ => ' ' };
+            }
+            Console.WriteLine(new string(line));
+        }
+    } finally { Console.ForegroundColor = oldForeground; Console.BackgroundColor = oldBackground; }
+}
 Console.WriteLine("Ctrl+C disconnects all phones. Restarting creates new credentials.");
 await app.WaitForShutdownAsync();
 return 0;
