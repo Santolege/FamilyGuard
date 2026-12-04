@@ -246,7 +246,7 @@ public partial class MainWindow : Window
             WeeklySchedule = schedule,
             DailyGamingQuotaMinutes = Math.Clamp(quota, 15, 1440),
             MonitoredChildUsername = ChildAccountBox.Text.Trim(),
-            EnableNtfsSecondaryLayer = NtfsSecondaryCheckBox.IsChecked == true,
+            EnableNtfsSecondaryLayer = false,
             EnableExperimentalIfeo = false // Never auto-enable experimental IFEO from standard schedule UI
         }));
     }
