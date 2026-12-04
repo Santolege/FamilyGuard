@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Runtime.Versioning;
+using System.Runtime.InteropServices;
 using System.Security.AccessControl;
 using System.Security.Cryptography;
 using System.Security.Principal;
@@ -50,7 +51,26 @@ public sealed class NativeWindowsEnforcementAdapter : IWindowsEnforcementAdapter
 {
     private const string AdministratorsSid = "S-1-5-32-544";
     private const string BuiltinUsersSid = "S-1-5-32-545";
+    private const string EveryoneSid = "S-1-1-0";
+    private const string AuthenticatedUsersSid = "S-1-5-11";
     private const string IfeoBaseKey = @"SOFTWARE\Microsoft\Windows NT\CurrentVersion\Image File Execution Options";
+
+    private enum SidNameUse
+    {
+        User = 1, Group = 2, Domain = 3, Alias = 4, WellKnownGroup = 5,
+        DeletedAccount = 6, Invalid = 7, Unknown = 8, Computer = 9, Label = 10
+    }
+
+    [DllImport("advapi32.dll", CharSet = CharSet.Unicode, SetLastError = true, EntryPoint = "LookupAccountNameW")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool LookupAccountName(
+        string? systemName,
+        string accountName,
+        IntPtr sid,
+        ref uint sidSize,
+        System.Text.StringBuilder? referencedDomainName,
+        ref uint referencedDomainNameSize,
+        out SidNameUse use);
     private const string EmptyAppLockerXml = "<AppLockerPolicy Version=\"1\" />";
 
     private readonly string _workingDir;
@@ -227,28 +247,50 @@ public sealed class NativeWindowsEnforcementAdapter : IWindowsEnforcementAdapter
     {
         if (string.IsNullOrWhiteSpace(childUsername))
         {
-            return BuiltinUsersSid;
+            throw new InvalidOperationException(
+                "Configure one specific standard child Windows account before applying AppLocker Deny rules.");
         }
 
-        var trimmed = childUsername.Trim();
-        if (trimmed.StartsWith("S-1-", StringComparison.OrdinalIgnoreCase))
+        var accountName = childUsername.Trim();
+        if (accountName.StartsWith("S-1-", StringComparison.OrdinalIgnoreCase))
         {
-            // Safety guard: never allow targeting Administrators SID in Deny rules
-            return trimmed.Equals(AdministratorsSid, StringComparison.OrdinalIgnoreCase)
-                ? BuiltinUsersSid
-                : trimmed;
+            throw new InvalidOperationException(
+                "Enter the child's Windows account name (for example .\\ChildUser), not a SID. The account must be resolved as an individual user.");
         }
 
+        uint sidSize = 0;
+        uint domainSize = 0;
+        _ = LookupAccountName(null, accountName, IntPtr.Zero, ref sidSize, null, ref domainSize, out _);
+        var error = Marshal.GetLastWin32Error();
+        if (error != 122 || sidSize == 0)
+        {
+            throw new InvalidOperationException(
+                $"Unable to resolve child account '{accountName}' to a Windows user SID (Win32 error {error}). Check the account name.");
+        }
+
+        var sidBuffer = Marshal.AllocHGlobal(checked((int)sidSize));
         try
         {
-            var sid = (SecurityIdentifier)new NTAccount(trimmed).Translate(typeof(SecurityIdentifier));
-            return sid.Value.Equals(AdministratorsSid, StringComparison.OrdinalIgnoreCase)
-                ? BuiltinUsersSid
-                : sid.Value;
+            var domain = new System.Text.StringBuilder(checked((int)Math.Max(domainSize, 1)));
+            if (!LookupAccountName(null, accountName, sidBuffer, ref sidSize, domain, ref domainSize, out var sidUse))
+            {
+                throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error(),
+                    $"Unable to resolve Windows account '{accountName}'.");
+            }
+
+            if (sidUse != SidNameUse.User)
+            {
+                throw new InvalidOperationException(
+                    $"'{accountName}' resolves to '{sidUse}', not an individual Windows user account.");
+            }
+
+            var sidBytes = new byte[sidSize];
+            Marshal.Copy(sidBuffer, sidBytes, 0, checked((int)sidSize));
+            return new SecurityIdentifier(sidBytes, 0).Value;
         }
-        catch
+        finally
         {
-            return BuiltinUsersSid;
+            Marshal.FreeHGlobal(sidBuffer);
         }
     }
 
@@ -514,7 +556,11 @@ public sealed class WindowsAppEnforcementEngine
                 ? new List<AppRule>()
                 : apps.Where(a => PolicyEngine.ShouldBlockPreExecutionNow(a, policy, localNow)).ToList();
 
-            var targetSid = _adapter.ResolveChildTargetSid(policy.MonitoredChildUsername);
+            // Resolve a concrete child-user SID only when an actual Deny rule is required.
+            // Never broaden an empty or invalid child account to BUILTIN\\Users.
+            var targetSid = blockedApps.Count > 0
+                ? _adapter.ResolveChildTargetSid(policy.MonitoredChildUsername)
+                : string.Empty;
 
             // 1. Primary Windows AppLocker layer
             if (effectiveMode == EnforcementMode.Disabled)
@@ -522,8 +568,15 @@ public sealed class WindowsAppEnforcementEngine
                 var desiredHash = $"DISABLED:{ComputeSha256(EmptyAppLockerPolicyXml)}";
                 if (forceReapply || !string.Equals(_repo.GetLastAppliedPolicyHash(), desiredHash, StringComparison.Ordinal))
                 {
-                    RestoreBaselineOrClearInternal(actor, "RECONCILE_DISABLED");
-                    _repo.UpdateLastAppliedPolicyHash(desiredHash);
+                    var (restored, restoreDetail) = RestoreBaselineOrClearInternal(actor, "RECONCILE_DISABLED");
+                    if (restored)
+                    {
+                        _repo.UpdateLastAppliedPolicyHash(desiredHash);
+                    }
+                    else
+                    {
+                        _logger.LogError("AppLocker rollback was not applied; refusing to mark enforcement as disabled: {Detail}", restoreDetail);
+                    }
                 }
             }
             else
@@ -575,8 +628,13 @@ public sealed class WindowsAppEnforcementEngine
                 }
             }
 
-            // 2. Optional secondary NTFS Execute-Deny layer (only if explicitly enabled; otherwise ensure clean)
-            ReconcileOptionalNtfsLayer(policy, apps, blockedApps, effectiveMode);
+            // 2. NTFS Execute-Deny is intentionally not applied in this release.
+            // Its previous implementation could remove unrelated pre-existing Deny ACEs during cleanup.
+            // Keep the persisted flag inert until exact per-file ACL snapshots and tested restore semantics exist.
+            if (policy.EnableNtfsSecondaryLayer)
+            {
+                _logger.LogWarning("NTFS secondary enforcement was requested but is disabled pending transactional ACL backup/restore.");
+            }
 
             // 3. Isolated experimental IFEO layer (NEVER enabled unless explicitly opted in; always cleaned when off)
             ReconcileExperimentalIfeoLayer(policy, apps, blockedApps, effectiveMode);
@@ -598,10 +656,8 @@ public sealed class WindowsAppEnforcementEngine
 
             foreach (var app in apps)
             {
-                if (!string.IsNullOrWhiteSpace(policy.MonitoredChildUsername))
-                {
-                    try { _adapter.RemoveNtfsExecuteDeny(app.ExecutablePath, policy.MonitoredChildUsername); } catch { /* best-effort */ }
-                }
+                // Do not remove generic NTFS Deny ACEs: the legacy layer did not persist an exact ACL
+                // snapshot, so ownership cannot be proven. IFEO cleanup is safe because it checks our marker.
                 try { _adapter.RemoveExperimentalIfeoDebugger(app.ExecutableName); } catch { /* best-effort */ }
             }
 
@@ -721,10 +777,38 @@ public sealed class WindowsAppEnforcementEngine
         string childTargetSid,
         Func<string, (string? AuthenticodeSha256Hex, long FileLength)>? hashProvider = null)
     {
-        var safeTargetSid = string.IsNullOrWhiteSpace(childTargetSid)
-                            || childTargetSid.Equals(AdministratorsSid, StringComparison.OrdinalIgnoreCase)
-            ? "S-1-5-32-545" // Fallback to BUILTIN\Users, NEVER Administrators
-            : childTargetSid.Trim();
+        var safeTargetSid = string.Empty;
+        if (blockedApps.Count > 0)
+        {
+            if (string.IsNullOrWhiteSpace(childTargetSid))
+            {
+                throw new ArgumentException(
+                    "A concrete child user SID is required before generating AppLocker Deny rules.",
+                    nameof(childTargetSid));
+            }
+
+            SecurityIdentifier parsedSid;
+            try
+            {
+                parsedSid = new SecurityIdentifier(childTargetSid.Trim());
+            }
+            catch (ArgumentException ex)
+            {
+                throw new ArgumentException("The child account SID is invalid.", nameof(childTargetSid), ex);
+            }
+
+            var sidValue = parsedSid.Value;
+            if (sidValue.Equals(AdministratorsSid, StringComparison.OrdinalIgnoreCase)
+                || sidValue.StartsWith("S-1-5-32-", StringComparison.OrdinalIgnoreCase)
+                || sidValue.Equals(EveryoneSid, StringComparison.OrdinalIgnoreCase)
+                || sidValue.Equals(AuthenticatedUsersSid, StringComparison.OrdinalIgnoreCase))
+            {
+                throw new ArgumentException(
+                    "AppLocker Deny rules must target one individual child user, never a built-in group or all users.",
+                    nameof(childTargetSid));
+            }
+            safeTargetSid = sidValue;
+        }
 
         var xmlMode = mode == EnforcementMode.Enforced ? "Enabled" : "AuditOnly";
         var ruleElements = new List<XElement>
@@ -857,38 +941,74 @@ public sealed class WindowsAppEnforcementEngine
 
     private void CaptureBaselineBackupOnce()
     {
-        if (!string.IsNullOrWhiteSpace(_repo.GetAppLockerBaseline()))
+        var baseline = _repo.GetAppLockerBaseline();
+        if (string.IsNullOrWhiteSpace(baseline))
         {
-            return;
+            // Prefer the installer's protected backup if present. Otherwise capture the current local policy.
+            baseline = File.Exists(_baselineBackupFilePath)
+                ? File.ReadAllText(_baselineBackupFilePath, Encoding.UTF8)
+                : _adapter.GetLocalAppLockerPolicyXml();
         }
 
-        var existingXml = _adapter.GetLocalAppLockerPolicyXml();
-        var baseline = string.IsNullOrWhiteSpace(existingXml) ? EmptyAppLockerPolicyXml : existingXml;
-
-        if (_repo.SaveAppLockerBaselineIfAbsent(baseline))
+        if (string.IsNullOrWhiteSpace(baseline))
         {
+            throw new InvalidOperationException(
+                "Cannot read a trustworthy pre-FamilyGuard AppLocker baseline. No policy will be changed.");
+        }
+
+        var parsed = XDocument.Parse(baseline);
+        if (!string.Equals(parsed.Root?.Name.LocalName, "AppLockerPolicy", StringComparison.Ordinal))
+        {
+            throw new InvalidOperationException("The saved AppLocker baseline is not a valid AppLockerPolicy XML document.");
+        }
+
+        // Keep the filesystem copy required by the uninstaller and the SQLite copy used by the service.
+        var directory = Path.GetDirectoryName(_baselineBackupFilePath);
+        if (!string.IsNullOrWhiteSpace(directory)) Directory.CreateDirectory(directory);
+        if (!File.Exists(_baselineBackupFilePath))
+        {
+            var tempPath = _baselineBackupFilePath + ".tmp-" + Guid.NewGuid().ToString("N");
             try
             {
-                var dir = Path.GetDirectoryName(_baselineBackupFilePath);
-                if (!string.IsNullOrWhiteSpace(dir)) Directory.CreateDirectory(dir);
-                if (!File.Exists(_baselineBackupFilePath))
-                {
-                    File.WriteAllText(_baselineBackupFilePath, baseline, Encoding.UTF8);
-                }
+                File.WriteAllText(tempPath, baseline, new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
+                File.Move(tempPath, _baselineBackupFilePath);
             }
-            catch (Exception ex)
+            finally
             {
-                _logger.LogWarning(ex, "Saved AppLocker baseline to SQLite, but file backup write failed.");
+                try { if (File.Exists(tempPath)) File.Delete(tempPath); } catch { /* best-effort temporary-file cleanup */ }
             }
+        }
+
+        if (string.IsNullOrWhiteSpace(_repo.GetAppLockerBaseline()))
+        {
+            _repo.SaveAppLockerBaselineIfAbsent(baseline);
+        }
+
+        if (string.IsNullOrWhiteSpace(_repo.GetAppLockerBaseline()))
+        {
+            throw new InvalidOperationException("The AppLocker baseline could not be persisted in SQLite. No policy will be changed.");
         }
     }
 
     private (bool Success, string Detail) RestoreBaselineOrClearInternal(string actor, string action)
     {
         var baseline = _repo.GetAppLockerBaseline();
-        var (ok, detail) = !string.IsNullOrWhiteSpace(baseline)
-            ? _adapter.ApplyLocalAppLockerPolicyXml(baseline)
-            : _adapter.ClearLocalAppLockerPolicy();
+        if (string.IsNullOrWhiteSpace(baseline))
+        {
+            const string missing = "No pre-FamilyGuard AppLocker baseline is available. Refusing to clear or overwrite the current Windows policy.";
+            _repo.RecordEnforcementHistory(new EnforcementHistoryEntry(
+                Id: Guid.NewGuid().ToString("N")[..12],
+                AppliedAt: DateTimeOffset.UtcNow,
+                Actor: actor,
+                Action: action,
+                Mode: EnforcementMode.Disabled,
+                PolicyHash: string.Empty,
+                Succeeded: false,
+                Detail: missing));
+            return (false, missing);
+        }
+
+        var (ok, detail) = _adapter.ApplyLocalAppLockerPolicyXml(baseline);
 
         _repo.RecordEnforcementHistory(new EnforcementHistoryEntry(
             Id: Guid.NewGuid().ToString("N")[..12],
