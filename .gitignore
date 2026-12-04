@@ -6,3 +6,12 @@ coverage/
 *.log
 .env*
 !.env.example
+
+# Local runtime data and SQLite databases (never commit device state or WAL contents)
+/data/
+**/data/
+*.sqlite
+*.sqlite3
+*.sqlite-*
+*.db
+*.db-*
