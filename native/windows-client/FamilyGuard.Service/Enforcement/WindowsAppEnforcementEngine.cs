@@ -593,11 +593,14 @@ public sealed class WindowsAppEnforcementEngine
                     }
                 }
 
-                var policyXml = BuildAppLockerPolicyXml(
+                var familyGuardExePolicyXml = BuildAppLockerPolicyXml(
                     blockedApps,
                     effectiveMode,
                     targetSid,
                     exePath => _adapter.TryGetAppLockerFileHash(exePath));
+                var baselineXml = _repo.GetAppLockerBaseline()
+                    ?? throw new InvalidOperationException("Pre-FamilyGuard AppLocker baseline is unavailable.");
+                var policyXml = ComposePolicyPreservingNonExeCollections(baselineXml, familyGuardExePolicyXml);
                 var desiredHash = $"{effectiveMode}:{ComputeSha256(policyXml)}";
 
                 var currentAuditBefore = AuditEffectiveEnforcement(policy, apps, localNow);
@@ -889,6 +892,63 @@ public sealed class WindowsAppEnforcementEngine
                     ruleElements)));
 
         return doc.ToString(SaveOptions.None);
+    }
+
+    /// <summary>
+    /// Combines FamilyGuard's EXE rules with the original local policy while preserving all non-EXE
+    /// rule collections (DLL, Script, MSI, Packaged apps, etc.). If the pre-existing local EXE collection
+    /// already contains rules, abort rather than overwrite or silently weaken a policy FamilyGuard does
+    /// not yet know how to merge safely.
+    /// </summary>
+    public static string ComposePolicyPreservingNonExeCollections(string baselineXml, string familyGuardExePolicyXml)
+    {
+        if (string.IsNullOrWhiteSpace(baselineXml))
+            throw new ArgumentException("A verified original AppLocker baseline is required.", nameof(baselineXml));
+        if (string.IsNullOrWhiteSpace(familyGuardExePolicyXml))
+            throw new ArgumentException("FamilyGuard EXE policy XML is required.", nameof(familyGuardExePolicyXml));
+
+        var baseline = XDocument.Parse(baselineXml);
+        var familyPolicy = XDocument.Parse(familyGuardExePolicyXml);
+        if (baseline.Root?.Name.LocalName != "AppLockerPolicy"
+            || familyPolicy.Root?.Name.LocalName != "AppLockerPolicy")
+        {
+            throw new InvalidOperationException("Both policy documents must have an AppLockerPolicy root element.");
+        }
+
+        var familyExeCollections = familyPolicy.Root.Elements()
+            .Where(e => e.Name.LocalName == "RuleCollection"
+                        && string.Equals((string?)e.Attribute("Type"), "Exe", StringComparison.OrdinalIgnoreCase))
+            .ToList();
+        if (familyExeCollections.Count != 1)
+        {
+            throw new InvalidOperationException("FamilyGuard must generate exactly one EXE RuleCollection.");
+        }
+
+        var existingExeCollections = baseline.Root.Elements()
+            .Where(e => e.Name.LocalName == "RuleCollection"
+                        && string.Equals((string?)e.Attribute("Type"), "Exe", StringComparison.OrdinalIgnoreCase))
+            .ToList();
+        if (existingExeCollections.Count > 1)
+        {
+            throw new InvalidOperationException("The existing AppLocker baseline contains multiple EXE RuleCollections; refusing to rewrite it.");
+        }
+
+        if (existingExeCollections.Count == 1 && existingExeCollections[0].Elements().Any())
+        {
+            throw new InvalidOperationException(
+                "The original AppLocker baseline already contains EXE rules. FamilyGuard will not overwrite or weaken them; remove/merge the existing EXE policy explicitly before enabling FamilyGuard.");
+        }
+
+        if (existingExeCollections.Count == 1)
+        {
+            existingExeCollections[0].ReplaceWith(new XElement(familyExeCollections[0]));
+        }
+        else
+        {
+            baseline.Root.Add(new XElement(familyExeCollections[0]));
+        }
+
+        return baseline.ToString(SaveOptions.None);
     }
 
     public static (EnforcementMode Mode, HashSet<string> DenyPaths) ParseEffectiveAppLockerExeCollection(string? xml)
