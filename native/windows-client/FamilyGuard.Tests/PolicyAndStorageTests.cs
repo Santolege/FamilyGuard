@@ -346,6 +346,62 @@ public sealed class PolicyAndStorageTests
             WindowsAppEnforcementEngine.BuildAppLockerPolicyXml(blocked, EnforcementMode.Enforced, targetSid));
     }
 
+    [Fact]
+    public void AppLockerCompositionPreservesExistingNonExeRuleCollections()
+    {
+        const string baseline = """
+            <AppLockerPolicy Version="1">
+              <RuleCollection Type="Script" EnforcementMode="AuditOnly">
+                <FilePathRule Id="11111111-1111-1111-1111-111111111111" Name="Existing Script Allow" Description="Pre-existing script rule" UserOrGroupSid="S-1-1-0" Action="Allow">
+                  <Conditions><FilePathCondition Path="%WINDIR%\\*"/></Conditions>
+                </FilePathRule>
+              </RuleCollection>
+              <RuleCollection Type="Msi" EnforcementMode="Enabled">
+                <FilePathRule Id="22222222-2222-2222-2222-222222222222" Name="Existing MSI Allow" Description="Pre-existing MSI rule" UserOrGroupSid="S-1-1-0" Action="Allow">
+                  <Conditions><FilePathCondition Path="%WINDIR%\\Installer\\*"/></Conditions>
+                </FilePathRule>
+              </RuleCollection>
+            </AppLockerPolicy>
+            """;
+
+        var familyExe = WindowsAppEnforcementEngine.BuildAppLockerPolicyXml(
+            [],
+            EnforcementMode.AuditOnly,
+            string.Empty);
+
+        var merged = WindowsAppEnforcementEngine.ComposePolicyPreservingNonExeCollections(baseline, familyExe);
+
+        Assert.Contains("Type=\"Script\"", merged);
+        Assert.Contains("Existing Script Allow", merged);
+        Assert.Contains("Type=\"Msi\"", merged);
+        Assert.Contains("Existing MSI Allow", merged);
+        Assert.Contains("Type=\"Exe\"", merged);
+        Assert.Contains("FamilyGuard Baseline: Allow Administrators", merged);
+    }
+
+    [Fact]
+    public void AppLockerCompositionRefusesToOverwritePreExistingExeRules()
+    {
+        const string baseline = """
+            <AppLockerPolicy Version="1">
+              <RuleCollection Type="Exe" EnforcementMode="Enabled">
+                <FilePathRule Id="33333333-3333-3333-3333-333333333333" Name="Existing EXE Deny" Description="Keep this rule" UserOrGroupSid="S-1-1-0" Action="Deny">
+                  <Conditions><FilePathCondition Path="%OSDRIVE%\\LegacyTool.exe"/></Conditions>
+                </FilePathRule>
+              </RuleCollection>
+              <RuleCollection Type="Script" EnforcementMode="AuditOnly" />
+            </AppLockerPolicy>
+            """;
+
+        var familyExe = WindowsAppEnforcementEngine.BuildAppLockerPolicyXml(
+            [],
+            EnforcementMode.AuditOnly,
+            string.Empty);
+
+        Assert.Throws<InvalidOperationException>(() =>
+            WindowsAppEnforcementEngine.ComposePolicyPreservingNonExeCollections(baseline, familyExe));
+    }
+
     private static void TryDeleteDb(string dbPath)
     {
         foreach (var path in new[] { dbPath, dbPath + "-wal", dbPath + "-shm" })
