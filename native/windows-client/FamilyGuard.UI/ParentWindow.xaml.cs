@@ -43,7 +43,7 @@ public partial class ParentWindow : Window {
                 await Task.Delay(2000);
                 if(!IsVisible || !ReferenceEquals(Qr.Source,bitmap))return;
                 var name=await Call("PARENT_INFO");
-                if(name!=before){Qr.Source=null;Who.Text="Контроль родителей: "+name;return;}
+                if(name!=before){Qr.Source=null;Who.Text="Контроль родителей: "+name;await Task.Delay(1500);if(IsVisible)Close();return;}
             }
             if(ReferenceEquals(Qr.Source,bitmap))Qr.Source=null;
         }catch(Exception ex){Who.Text=ex.Message;}

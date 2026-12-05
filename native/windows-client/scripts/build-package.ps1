@@ -16,4 +16,5 @@ try {
     & $compiler /nologo /platform:x64 "/win32manifest:$PSScriptRoot\setup.manifest" "/out:$output\FamilyGuard.Setup.exe" "$PSScriptRoot\Setup.cs"
     if ($LASTEXITCODE) { throw "Installer compilation failed." }
     Copy-Item -LiteralPath "$PSScriptRoot\install-service.ps1","$PSScriptRoot\uninstall-service.ps1" -Destination $output
+    & (Join-Path $PSScriptRoot "build-single.ps1") -Payload (Join-Path $output "payload") -Output (Join-Path $output "FamilyGuard-Windows.exe")
 } finally { Pop-Location }
