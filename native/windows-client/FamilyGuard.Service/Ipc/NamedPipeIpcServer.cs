@@ -279,7 +279,7 @@ public sealed class NamedPipeIpcServer : BackgroundService
                 {
                     if (!existingPaths.Contains(app.ExecutablePath))
                     {
-                        _repo.UpsertAppRule(app);
+                        _repo.UpsertAppRule(app with { RuleMode = AppRuleMode.Whitelist });
                         addedCount++;
                     }
                 }

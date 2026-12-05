@@ -157,7 +157,14 @@ internal sealed class ParentPage : ContentPage {
             } else {
                 body.Add(Text("Правила приложений", 21, true));
                 if (current.Apps.Length == 0) body.Add(Text("Список пуст. Добавьте приложение и выберите учётную запись ребёнка на компьютере.", 16));
-                body.Add(Button("Найти приложения на ПК",()=>Apply(new("scan",null,null,null,null,current.Version))));
+                body.Add(Button("Найти приложения на ПК",async ()=>{
+                    status.Text="Ищем приложения на компьютере…";
+                    var scanned=await client!.Apply(new("scan",null,null,null,null,current.Version));
+                    state=scanned;
+                    var added=scanned.Apps.Count(a=>!current.Apps.Any(old=>old.Id==a.Id));
+                    status.Text=added>0?$"Добавлено приложений: {added}":"Новых приложений в папках поиска не найдено.";
+                    Render();
+                }));
                 foreach (var group in current.Apps.GroupBy(a=>a.Mode)) { body.Add(Text(group.Key=="Whitelist"?"Белый список":group.Key=="Blacklist"?"Чёрный список":ModeName(group.Key),20,true)); foreach (var a in group) {
                     body.Add(Text(a.Name, 17, true));
                     body.Add(Text(ModeName(a.Mode), 15));
