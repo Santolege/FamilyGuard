@@ -24,15 +24,7 @@ public static class Program
         var experimentalBlockerPath = Path.Combine(AppContext.BaseDirectory, "FamilyGuard.Blocker.exe");
 
         var security = new ServiceSecurityManager();
-        string? aclWarning = null;
-        try
-        {
-            security.HardenDataDirectoryAcl(dataDir);
-        }
-        catch (Exception ex)
-        {
-            aclWarning = $"ProgramData NTFS ACL hardening skipped (likely non-elevated local run): {ex.Message}";
-        }
+        security.HardenDataDirectoryAcl(dataDir);
 
         var builder = Host.CreateApplicationBuilder(args);
         builder.Services.AddWindowsService(options =>
@@ -50,6 +42,7 @@ public static class Program
         }
 
         builder.Services.AddSingleton(security);
+        builder.Services.AddHostedService<ParentAccess>();
         builder.Services.AddSingleton(_ => new SqlitePolicyRepository(dbPath));
         builder.Services.AddSingleton<IWindowsEnforcementAdapter>(_ =>
             new NativeWindowsEnforcementAdapter(Path.Combine(dataDir, "applocker")));
@@ -65,16 +58,10 @@ public static class Program
         builder.Services.AddHostedService(sp => sp.GetRequiredService<EtwProcessMonitorService>());
         builder.Services.AddHostedService<ServiceLifecycleAuditWorker>();
         builder.Services.AddHostedService<NamedPipeIpcServer>();
-        builder.Services.AddHostedService<DomainFilterService>();
+        // Website/domain filtering is not registered until a real DNS/WFP enforcement module exists.
+        // DomainFilterService currently contains domain normalization helpers only.
 
         using var host = builder.Build();
-        if (!string.IsNullOrWhiteSpace(aclWarning))
-        {
-            host.Services.GetRequiredService<ILoggerFactory>()
-                .CreateLogger("Startup")
-                .LogWarning("{Warning}", aclWarning);
-        }
-
         await host.RunAsync();
     }
 

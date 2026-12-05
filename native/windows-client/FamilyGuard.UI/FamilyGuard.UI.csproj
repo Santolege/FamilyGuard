@@ -12,6 +12,8 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <PackageReference Include="QRCoder" Version="1.7.0" />
     <ProjectReference Include="..\FamilyGuard.Core\FamilyGuard.Core.csproj" />
   </ItemGroup>
 </Project>
+

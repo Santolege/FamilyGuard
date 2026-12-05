@@ -150,7 +150,7 @@
                             <TextBlock Text="Стандартная учётная запись ребёнка Windows (SID для правил AppLocker Deny, например .\ChildUser; Администраторы никогда не блокируются):" Foreground="{StaticResource TextMuted}" FontSize="12" TextWrapping="Wrap" />
                             <TextBox x:Name="ChildAccountBox" Width="340" HorizontalAlignment="Left" Padding="8,6" Background="#0B0F17" Foreground="White" BorderBrush="#263248" Margin="0,6,0,14" />
 
-                            <CheckBox x:Name="NtfsSecondaryCheckBox" Content="Включить дополнительный слой NTFS Execute-Deny ACL (опционально, по умолчанию выключен)" Foreground="{StaticResource TextPrimary}" Margin="0,0,0,16" />
+                            <CheckBox x:Name="NtfsSecondaryCheckBox" IsEnabled="False" IsChecked="False" Content="Дополнительный NTFS ACL временно отключён до реализации безопасного резервирования и восстановления исходных прав файлов" Foreground="{StaticResource TextMuted}" Margin="0,0,0,16" />
 
                             <Button Content="Сохранить расписание и применить политику AppLocker" Style="{StaticResource PrimaryButton}" HorizontalAlignment="Left" Click="OnSaveScheduleClick" />
                         </StackPanel>

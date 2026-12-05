@@ -1,3 +1,4 @@
+using System.IO;
 using System.IO.Pipes;
 using System.Text;
 using System.Text.Json;
@@ -70,7 +71,7 @@ public sealed class ServiceIpcClient
         return ParsePayload<AppLockerTestResultDto>(resp);
     }
 
-    private static async Task<IpcResponse> SendAsync(IpcRequest request, CancellationToken ct)
+    internal static async Task<IpcResponse> SendAsync(IpcRequest request, CancellationToken ct)
     {
         await using var pipe = new NamedPipeClientStream(".", IpcConstants.PipeName, PipeDirection.InOut, PipeOptions.Asynchronous);
         await pipe.ConnectAsync(timeout: 3000, ct);
@@ -98,3 +99,4 @@ public sealed class ServiceIpcClient
         JsonSerializer.Deserialize<T>(resp.DataJson!, JsonOpts)
         ?? throw new InvalidOperationException($"Invalid {typeof(T).Name} payload.");
 }
+

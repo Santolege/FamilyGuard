@@ -1,7 +1,7 @@
 <Application x:Class="FamilyGuard.UI.App"
              xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-             StartupUri="MainWindow.xaml">
+             StartupUri="ParentWindow.xaml">
     <Application.Resources>
         <SolidColorBrush x:Key="CanvasBg" Color="#0B0F17" />
         <SolidColorBrush x:Key="SidebarBg" Color="#0D131F" />
@@ -33,3 +33,4 @@
         </Style>
     </Application.Resources>
 </Application>
+

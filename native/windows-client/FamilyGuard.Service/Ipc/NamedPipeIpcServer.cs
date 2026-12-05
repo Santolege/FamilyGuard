@@ -150,6 +150,9 @@ public sealed class NamedPipeIpcServer : BackgroundService
 
     private IpcResponse DispatchCommand(IpcRequest req, bool isAdmin, string clientUser)
     {
+        if (req.Command == "PARENT_INFO") return new IpcResponse(true, null, JsonSerializer.Serialize(ParentAccess.Info()));
+        if (req.Command == "PARENT_UNLOCK") return new IpcResponse(ParentAccess.Unlock(TryDeserialize<string>(req.PayloadJson) ?? ""), "Неверный пароль.");
+        if (req.Command == "PARENT_INVITE" && isAdmin) return new IpcResponse(true, null, JsonSerializer.Serialize(ParentAccess.Invite()));
         if (req.Command == "GET_STATE")
         {
             return BuildDashboardState();
@@ -198,6 +201,11 @@ public sealed class NamedPipeIpcServer : BackgroundService
             {
                 var updated = TryDeserialize<PolicyConfig>(req.PayloadJson);
                 if (updated is null) return new IpcResponse(false, "Invalid PolicyConfig payload.");
+                if (updated.EnableNtfsSecondaryLayer || updated.EnableExperimentalIfeo)
+                {
+                    return new IpcResponse(false,
+                        "NTFS secondary enforcement and experimental IFEO are disabled in this release. Only the audited Windows AppLocker mechanism is available.");
+                }
 
                 var saved = _repo.SavePolicy(updated);
                 _etwMonitor.InvalidatePolicyCache();
@@ -210,6 +218,11 @@ public sealed class NamedPipeIpcServer : BackgroundService
             {
                 var dto = TryDeserialize<SetEnforcementModeDto>(req.PayloadJson);
                 if (dto is null) return new IpcResponse(false, "Invalid SetEnforcementModeDto payload.");
+                if (dto.EnableNtfsSecondaryLayer || dto.EnableExperimentalIfeo)
+                {
+                    return new IpcResponse(false,
+                        "NTFS secondary enforcement and experimental IFEO are disabled in this release. Only the audited Windows AppLocker mechanism is available.");
+                }
 
                 var current = _repo.GetPolicy();
                 var saved = _repo.SavePolicy(current with
@@ -245,11 +258,8 @@ public sealed class NamedPipeIpcServer : BackgroundService
                 {
                     var policy = _repo.GetPolicy();
                     _repo.DeleteAppRule(appId);
-                    // Clean optional/experimental layers for the deleted app, then re-reconcile AppLocker policy
-                    if (!string.IsNullOrWhiteSpace(policy.MonitoredChildUsername))
-                    {
-                        _adapter.RemoveNtfsExecuteDeny(existing.ExecutablePath, policy.MonitoredChildUsername);
-                    }
+                    // Remove only the explicitly marked experimental IFEO value, then re-reconcile AppLocker.
+                    // Do not remove generic NTFS Deny ACEs whose original ownership cannot be proven.
                     _adapter.RemoveExperimentalIfeoDebugger(existing.ExecutableName);
                     _etwMonitor.InvalidatePolicyCache();
                     _enforcement.ReconcileAllRules(policy, _repo.GetAllAppRules(), DateTimeOffset.Now, actor: clientUser, forceReapply: true);
@@ -269,7 +279,7 @@ public sealed class NamedPipeIpcServer : BackgroundService
                 {
                     if (!existingPaths.Contains(app.ExecutablePath))
                     {
-                        _repo.UpsertAppRule(app);
+                        _repo.UpsertAppRule(app with { RuleMode = AppRuleMode.Whitelist });
                         addedCount++;
                     }
                 }

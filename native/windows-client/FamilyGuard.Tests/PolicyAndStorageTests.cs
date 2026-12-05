@@ -183,6 +183,49 @@ public sealed class PolicyAndStorageTests
     }
 
     [Fact]
+    public void AppLockerEngineRefusesToChangePolicyWhenOriginalBaselineCannotBeRead()
+    {
+        var dbPath = Path.Combine(Path.GetTempPath(), $"fg-no-baseline-{Guid.NewGuid():N}.db");
+        var backupFile = Path.Combine(Path.GetTempPath(), $"fg-no-baseline-{Guid.NewGuid():N}.xml");
+        try
+        {
+            using var repo = new SqlitePolicyRepository(dbPath);
+            var fakeOs = new InMemoryEnforcementAdapter { LocalPolicyXml = null, AppIdSvcRunning = true };
+            var engine = new WindowsAppEnforcementEngine(
+                fakeOs,
+                repo,
+                NullLogger<WindowsAppEnforcementEngine>.Instance,
+                @"C:\Program Files\FamilyGuard\FamilyGuard.Blocker.exe",
+                backupFile);
+            var blockedApp = new AppRule
+            {
+                Id = "baseline-guard",
+                Name = "Baseline Guard Test",
+                ExecutableName = "blocked.exe",
+                ExecutablePath = @"C:\Games\blocked.exe",
+                RuleMode = AppRuleMode.Blacklist
+            };
+
+            Assert.Throws<InvalidOperationException>(() =>
+                engine.ReconcileAllRules(
+                    DefaultPolicy(EnforcementMode.Enforced),
+                    [blockedApp],
+                    new DateTimeOffset(2026, 12, 4, 13, 0, 0, TimeSpan.Zero),
+                    "Admin",
+                    forceReapply: true));
+
+            Assert.Null(fakeOs.LocalPolicyXml);
+            Assert.Equal(string.Empty, repo.GetLastAppliedPolicyHash());
+            Assert.False(File.Exists(backupFile));
+        }
+        finally
+        {
+            TryDeleteDb(dbPath);
+            if (File.Exists(backupFile)) File.Delete(backupFile);
+        }
+    }
+
+    [Fact]
     public void AppLockerEngineStartsInAuditOnlyTransitionsToEnforcedDetectsAppIdSvcDriftAndRollsBackBaseline()
     {
         var dbPath = Path.Combine(Path.GetTempPath(), $"fg-enf-{Guid.NewGuid():N}.db");
@@ -270,6 +313,93 @@ public sealed class PolicyAndStorageTests
         var win10HomeOld = OsCompatibilityEvaluator.Evaluate("Windows 10 Home", "Core", 19041, 500, appIdSvcRunning: true);
         Assert.False(win10HomeOld.Kb5024351RequirementMet);
         Assert.False(win10HomeOld.AppLockerEditionSupported);
+
+        // Windows 10 Education may support AppLocker after the servicing update, but is not
+        // classified as officially supported for .NET 10 on Windows 10.
+        var win10Education = OsCompatibilityEvaluator.Evaluate("Windows 10 Education", "Education", 19045, 5011, appIdSvcRunning: true);
+        Assert.Equal(DotNetOsSupportTier.BestEffortUnsupportedWin10Consumer, win10Education.DotNetSupportTier);
+        Assert.True(win10Education.AppLockerEditionSupported);
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData("not-a-sid")]
+    [InlineData("S-1-5-32-544")]
+    [InlineData("S-1-5-32-545")]
+    [InlineData("S-1-1-0")]
+    [InlineData("S-1-5-11")]
+    public void AppLockerPolicyRejectsMissingInvalidOrBroadTargetSids(string targetSid)
+    {
+        var blocked = new[]
+        {
+            new AppRule
+            {
+                Id = "blocked-test",
+                Name = "Blocked test app",
+                ExecutableName = "blocked.exe",
+                ExecutablePath = @"C:\Games\blocked.exe",
+                RuleMode = AppRuleMode.Blacklist
+            }
+        };
+
+        Assert.Throws<ArgumentException>(() =>
+            WindowsAppEnforcementEngine.BuildAppLockerPolicyXml(blocked, EnforcementMode.Enforced, targetSid));
+    }
+
+    [Fact]
+    public void AppLockerCompositionPreservesExistingNonExeRuleCollections()
+    {
+        const string baseline = """
+            <AppLockerPolicy Version="1">
+              <RuleCollection Type="Script" EnforcementMode="AuditOnly">
+                <FilePathRule Id="11111111-1111-1111-1111-111111111111" Name="Existing Script Allow" Description="Pre-existing script rule" UserOrGroupSid="S-1-1-0" Action="Allow">
+                  <Conditions><FilePathCondition Path="%WINDIR%\\*"/></Conditions>
+                </FilePathRule>
+              </RuleCollection>
+              <RuleCollection Type="Msi" EnforcementMode="Enabled">
+                <FilePathRule Id="22222222-2222-2222-2222-222222222222" Name="Existing MSI Allow" Description="Pre-existing MSI rule" UserOrGroupSid="S-1-1-0" Action="Allow">
+                  <Conditions><FilePathCondition Path="%WINDIR%\\Installer\\*"/></Conditions>
+                </FilePathRule>
+              </RuleCollection>
+            </AppLockerPolicy>
+            """;
+
+        var familyExe = WindowsAppEnforcementEngine.BuildAppLockerPolicyXml(
+            [],
+            EnforcementMode.AuditOnly,
+            string.Empty);
+
+        var merged = WindowsAppEnforcementEngine.ComposePolicyPreservingNonExeCollections(baseline, familyExe);
+
+        Assert.Contains("Type=\"Script\"", merged);
+        Assert.Contains("Existing Script Allow", merged);
+        Assert.Contains("Type=\"Msi\"", merged);
+        Assert.Contains("Existing MSI Allow", merged);
+        Assert.Contains("Type=\"Exe\"", merged);
+        Assert.Contains("FamilyGuard Baseline: Allow Administrators", merged);
+    }
+
+    [Fact]
+    public void AppLockerCompositionRefusesToOverwritePreExistingExeRules()
+    {
+        const string baseline = """
+            <AppLockerPolicy Version="1">
+              <RuleCollection Type="Exe" EnforcementMode="Enabled">
+                <FilePathRule Id="33333333-3333-3333-3333-333333333333" Name="Existing EXE Deny" Description="Keep this rule" UserOrGroupSid="S-1-1-0" Action="Deny">
+                  <Conditions><FilePathCondition Path="%OSDRIVE%\\LegacyTool.exe"/></Conditions>
+                </FilePathRule>
+              </RuleCollection>
+              <RuleCollection Type="Script" EnforcementMode="AuditOnly" />
+            </AppLockerPolicy>
+            """;
+
+        var familyExe = WindowsAppEnforcementEngine.BuildAppLockerPolicyXml(
+            [],
+            EnforcementMode.AuditOnly,
+            string.Empty);
+
+        Assert.Throws<InvalidOperationException>(() =>
+            WindowsAppEnforcementEngine.ComposePolicyPreservingNonExeCollections(baseline, familyExe));
     }
 
     private static void TryDeleteDb(string dbPath)

@@ -19,7 +19,7 @@ public sealed class InstalledAppScanner
 
     public static IReadOnlyList<string> GetDefaultWindowsGameRoots()
     {
-        var roots = new List<string>();
+        var roots = new List<string> { Path.Combine(AppContext.BaseDirectory, "TestApps") };
         var pf86 = Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86);
         var pf64 = Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles);
         var localAppData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);

@@ -1,0 +1,12 @@
+<Window x:Class="FamilyGuard.UI.ParentWindow" xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" Title="FamilyGuard" Width="490" Height="610" WindowStartupLocation="CenterScreen">
+<StackPanel Margin="28">
+<TextBlock Text="FamilyGuard" FontSize="30" FontWeight="Bold"/>
+<TextBlock x:Name="Who" Margin="0,15" TextWrapping="Wrap"/>
+<PasswordBox x:Name="Password" MaxLength="128" Visibility="Collapsed"/>
+<Button x:Name="Unlock" Content="Открыть" Click="OnUnlock" Visibility="Collapsed"/>
+<StackPanel x:Name="Controls" Visibility="Collapsed">
+<Button Content="Подключить смартфон родителя" Click="OnPair" Padding="12"/>
+<Image x:Name="Qr" Height="260" Stretch="Uniform"/>
+<Expander Header="Техническая информация"><TextBlock x:Name="Details" TextWrapping="Wrap"/></Expander>
+</StackPanel>
+</StackPanel></Window>
