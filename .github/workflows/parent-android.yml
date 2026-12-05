@@ -1,0 +1,25 @@
+name: FamilyGuard Parent Android APK
+on:
+  push:
+    branches: [familyguard-audit-fixes]
+    paths: [".github/workflows/parent-android.yml", "native/parent-mobile/**", "native/parent-shared/**"]
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 10.0.404
+      - run: dotnet workload install maui-android --skip-manifest-update
+      - run: dotnet build native/parent-mobile/FamilyGuard.Parent.csproj -t:InstallAndroidDependencies -f net10.0-android -p:AndroidSdkDirectory="$ANDROID_HOME" -p:JavaSdkDirectory="$JAVA_HOME_17_X64" -p:AcceptAndroidSDKLicenses=True
+      - run: dotnet publish native/parent-mobile/FamilyGuard.Parent.csproj -f net10.0-android -r android-arm64 -c Release -p:RunAOTCompilation=false -p:JavaSdkDirectory="$JAVA_HOME_17_X64" -o out
+      - run: |
+          cp out/com.familyguard.parent-Signed.apk FamilyGuard-Parent-QR.apk
+          tag="parent-android-${GITHUB_SHA:0:7}"
+          gh release create "$tag" FamilyGuard-Parent-QR.apk --target "$GITHUB_SHA" --title "FamilyGuard Parent Android ${GITHUB_SHA:0:7}" --notes "Android 7.0+, ARM64. Test-signed build." --prerelease
+        env:
+          GH_TOKEN: ${{ github.token }}
