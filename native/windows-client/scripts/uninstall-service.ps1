@@ -10,14 +10,14 @@
 
 param(
     [string]$ServiceName = "FamilyGuardService",
-    [string]$InstallDir = "C:\Program Files\FamilyGuard",
+    [string]$InstallDir = $(if ($PSScriptRoot -like "$env:ProgramFiles\FamilyGuard*") { $PSScriptRoot } else { "$env:ProgramFiles\FamilyGuard" }),
     [string]$DataDir = "C:\ProgramData\FamilyGuard",
     [switch]$RemoveData
 )
 
 $ErrorActionPreference = "Stop"
 
-if ($InstallDir -ne "$env:ProgramFiles\FamilyGuard" -or $DataDir -ne "$env:ProgramData\FamilyGuard" -or $ServiceName -ne "FamilyGuardService") {
+if (([IO.Path]::GetDirectoryName([IO.Path]::GetFullPath($InstallDir)) -ne $env:ProgramFiles -or [IO.Path]::GetFileName($InstallDir) -notmatch '^FamilyGuard(?:-[a-zA-Z0-9_-]+)?$') -or $DataDir -ne "$env:ProgramData\FamilyGuard" -or $ServiceName -ne "FamilyGuardService") {
     throw "Refusing to delete outside the dedicated FamilyGuard installation."
 }
 foreach ($path in @($InstallDir,$DataDir)) {
@@ -128,6 +128,10 @@ Get-ChildItem -Path $ifeoRoot -ErrorAction SilentlyContinue | ForEach-Object {
     }
 }
 
+$fw = Get-NetFirewallRule -Name "FamilyGuard-Parent-Private" -ErrorAction SilentlyContinue
+if ($fw -and (($fw | Get-NetFirewallApplicationFilter).Program -eq (Join-Path $InstallDir "FamilyGuard.Service.exe"))) { $fw | Remove-NetFirewallRule }
+$link = Join-Path ([Environment]::GetFolderPath("CommonPrograms")) "FamilyGuard.lnk"
+if ((Test-Path $link) -and ((New-Object -ComObject WScript.Shell).CreateShortcut($link).TargetPath -eq (Join-Path $InstallDir "FamilyGuard.UI.exe"))) { Remove-Item -LiteralPath $link }
 if (Test-Path -LiteralPath $InstallDir) {
     Remove-Item -LiteralPath $InstallDir -Recurse -Force
 }

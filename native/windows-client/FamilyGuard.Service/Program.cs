@@ -42,6 +42,7 @@ public static class Program
         }
 
         builder.Services.AddSingleton(security);
+        builder.Services.AddHostedService<ParentAccess>();
         builder.Services.AddSingleton(_ => new SqlitePolicyRepository(dbPath));
         builder.Services.AddSingleton<IWindowsEnforcementAdapter>(_ =>
             new NativeWindowsEnforcementAdapter(Path.Combine(dataDir, "applocker")));

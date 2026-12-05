@@ -150,6 +150,9 @@ public sealed class NamedPipeIpcServer : BackgroundService
 
     private IpcResponse DispatchCommand(IpcRequest req, bool isAdmin, string clientUser)
     {
+        if (req.Command == "PARENT_INFO") return new IpcResponse(true, null, JsonSerializer.Serialize(ParentAccess.Info()));
+        if (req.Command == "PARENT_UNLOCK") return new IpcResponse(ParentAccess.Unlock(TryDeserialize<string>(req.PayloadJson) ?? ""), "Неверный пароль.");
+        if (req.Command == "PARENT_INVITE" && isAdmin) return new IpcResponse(true, null, JsonSerializer.Serialize(ParentAccess.Invite()));
         if (req.Command == "GET_STATE")
         {
             return BuildDashboardState();

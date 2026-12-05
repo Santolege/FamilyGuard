@@ -10,6 +10,9 @@ internal sealed class ParentPage : ContentPage {
     private ParentState? state;
     private bool busy, loaded;
     private int tab;
+    private readonly System.Text.Json.Nodes.JsonObject computers = new();
+    private string? selected;
+    private async Task StoreComputers() => await SecureStorage.Default.SetAsync("familyguard-computers",computers.ToJsonString());
 
     public ParentPage() {
         BackgroundColor = Paper;
@@ -22,10 +25,13 @@ internal sealed class ParentPage : ContentPage {
         if (loaded) return;
         loaded = true;
         await Run(async () => {
+            var list=await SecureStorage.Default.GetAsync("familyguard-computers");
+            if(list!=null && System.Text.Json.Nodes.JsonNode.Parse(list) is System.Text.Json.Nodes.JsonObject dict)
+                foreach(var item in dict) computers[item.Key]=item.Value?.DeepClone();
             string? saved;
             try { saved = await SecureStorage.Default.GetAsync("familyguard-session"); }
             catch { saved = null; }
-            if (!string.IsNullOrEmpty(saved)) { client = new ParentClient(saved); await Refresh(); }
+            if (computers.Count==0 && !string.IsNullOrEmpty(saved)) { client = new ParentClient(saved); await Refresh(); selected=state!.Computer; computers[selected]=saved; await StoreComputers(); } else Render();
         });
     }
 
@@ -65,21 +71,42 @@ internal sealed class ParentPage : ContentPage {
         body.Clear();
         body.Add(Text("FamilyGuard", 32, true));
         if (client is null) {
-            body.Add(Text("Подключение к компьютеру", 22, true));
-            body.Add(Text("Откройте Parent Link на ПК. Подключите телефон к той же сети и вставьте приватную строку FG1.", 16));
-            var entry = new Entry { Placeholder = "Строка FG1", IsPassword = true, TextColor = Ink,
-                PlaceholderColor = Muted, BackgroundColor = Colors.White, IsSpellCheckEnabled = false, IsTextPredictionEnabled = false };
-            body.Add(entry);
-            body.Add(Button("Подключить компьютер", async () => {
-                var value = entry.Text?.Trim() ?? "";
+            body.Add(Text("Подключённые компьютеры", 22, true));
+            foreach(var item in computers){
+                var key=item.Key;
+                body.Add(Button(key,async ()=>{selected=key;client=new ParentClient((string)computers[key]!);await Refresh();}));
+            }
+            body.Add(Text("Наведите камеру телефона на QR-код на экране компьютера.", 16));
+            body.Add(Button("Сканировать QR-код", async () => {
+                if (await Permissions.RequestAsync<Permissions.Camera>() != PermissionStatus.Granted) {
+                    status.Text = "Для сканирования разрешите доступ к камере в настройках телефона."; return;
+                }
+                var scanner = new ScannerPage();
+                await Navigation.PushModalAsync(scanner);
+                var value = await scanner.Result;
+                if (value is null) return;
+                var name=await DisplayPromptAsync("Кто контролирует компьютер?","Имя родителя","Далее","Отмена",maxLength:64);
+                if(string.IsNullOrWhiteSpace(name))return;
+                var password=new Entry { IsPassword=true, MaxLength=128, Placeholder="Не менее 8 символов" };
+                var done=new TaskCompletionSource<string?>();
+                var save=new Button {Text="Связать устройства"}; var cancel=new Button {Text="Отмена"};
+                var dialog=new ContentPage { Content=new VerticalStackLayout { Padding=24, Spacing=12, Children={Text("Пароль для открытия FamilyGuard на ПК",21,true),password,save,cancel} } };
+                save.Clicked+=async (_,_)=>{if(password.Text?.Length>=8){done.TrySetResult(password.Text);await Navigation.PopModalAsync();}};
+                cancel.Clicked+=async (_,_)=>{done.TrySetResult(null);await Navigation.PopModalAsync();};
+                dialog.Disappearing+=(_,_)=>done.TrySetResult(null);
+                await Navigation.PushModalAsync(dialog);
+                var secret=await done.Task;
+                if(secret==null)return;
+                value=await ParentClient.Claim(value,name.Trim(),secret);
+                var pendingKey=value.Split('|')[1];computers[pendingKey]=value; await StoreComputers();
                 var candidate = new ParentClient(value);
                 try { state = await candidate.Get(); }
                 catch { candidate.Dispose(); throw; }
-                client = candidate;
+                client = candidate; computers.Remove(pendingKey); selected=state.Computer; computers[selected]=value; await StoreComputers();
                 status.Text = $"Обновлено в {DateTime.Now:t}";
                 try { await SecureStorage.Default.SetAsync("familyguard-session", value); }
                 catch { status.Text += " · Подключение сохранено только до закрытия приложения."; }
-                entry.Text = ""; Render();
+                Render();
             }, true));
             body.Add(status);
             return;
@@ -87,6 +114,7 @@ internal sealed class ParentPage : ContentPage {
 
         body.Add(Text(state?.Computer ?? "Подключённый компьютер", 22, true));
         body.Add(status);
+        body.Add(Button("Все компьютеры",()=>{client?.Dispose();client=null;state=null;tab=0;Render();return Task.CompletedTask;}));
         body.Add(Button("Обновить", Refresh));
         if (state is { } current) {
             var nav = new Grid { ColumnSpacing = 6 };
@@ -101,7 +129,13 @@ internal sealed class ParentPage : ContentPage {
             if (tab == 0) {
                 body.Add(Text(current.Mode == "AuditOnly" ? "Режим аудита" : current.Mode, 25, true));
                 if (current.Mode == "AuditOnly") body.Add(Text("Windows записывает срабатывания правил. Приложения продолжают запускаться.", 16));
-                body.Add(Text($"Служба FamilyGuard · {(current.ServiceRunning ? "работает" : "остановлена")}\nApplication Identity · {(current.AppIdRunning ? "работает" : "остановлена")}\nБаза журнала · {(current.DatabaseHealthy ? "доступна" : "ошибка")}", 16));
+                body.Add(Button("Техническая информация",()=>DisplayAlertAsync("Техническая информация",$"Служба: {current.ServiceRunning}\nApplication Identity: {current.AppIdRunning}\nБаза событий: {current.DatabaseHealthy}\nВерсия настроек: {current.Version}","Закрыть")));
+                body.Add(Button("Учётная запись ребёнка",async ()=>{var name=await DisplayPromptAsync("Стандартная учётная запись Windows","Введите локальное имя ребёнка.","Сохранить","Отмена");if(!string.IsNullOrWhiteSpace(name))await Apply(new("child",name.Trim(),null,null,null,current.Version));}));
+                bool disabled=current.Mode!="Enforced";
+                body.Add(Button(disabled?"Включить контроль":"Отключить контроль",async ()=>{
+                    if(await DisplayAlertAsync("Изменить режим контроля?",current.Computer,"Применить","Отмена"))
+                        await Apply(new(disabled?"enable":"disable",null,null,null,null,current.Version));
+                }));
                 body.Add(Text($"Дневная квота · {current.Quota} мин", 19, true));
                 if (current.CanManage) body.Add(Button("Изменить квоту", async () => {
                     var value = await DisplayPromptAsync("Дневная квота","От 15 до 1440 минут.","Сохранить","Отмена",
@@ -113,19 +147,21 @@ internal sealed class ParentPage : ContentPage {
                     await Apply(new("quota",null,null,null,n,current.Version));
                 }));
             } else if (tab == 1) {
-                body.Add(Text("Последние события", 21, true));
-                if (current.Events.Length == 0) body.Add(Text("Служба пока не записала событий.", 16));
-                foreach (var e in current.Events) {
+                body.Add(Text("Попытки запуска запрещённых приложений", 21, true));
+                var attempts=current.Events.Where(e=>e.Reason=="APPLOCKER_AUDIT_WOULD_BLOCK" || e.Reason=="APPLOCKER_PRE_EXECUTION_BLOCKED" || e.Reason.StartsWith("AUDIT_",StringComparison.Ordinal)).ToArray();
+                if (attempts.Length == 0) body.Add(Text("Служба пока не записала событий.", 16));
+                foreach (var e in attempts) {
                     body.Add(Text(e.Name, 17, true));
                     body.Add(Text($"{e.At.ToLocalTime():g} · {e.Decision}\n{e.Reason}", 14));
                 }
             } else {
                 body.Add(Text("Правила приложений", 21, true));
                 if (current.Apps.Length == 0) body.Add(Text("Список пуст. Добавьте приложение и выберите учётную запись ребёнка на компьютере.", 16));
-                foreach (var a in current.Apps) {
+                body.Add(Button("Найти приложения на ПК",()=>Apply(new("scan",null,null,null,null,current.Version))));
+                foreach (var group in current.Apps.GroupBy(a=>a.Mode)) { body.Add(Text(group.Key=="Whitelist"?"Белый список":group.Key=="Blacklist"?"Чёрный список":ModeName(group.Key),20,true)); foreach (var a in group) {
                     body.Add(Text(a.Name, 17, true));
                     body.Add(Text(ModeName(a.Mode), 15));
-                    if (current.CanManage) body.Add(Button("Изменить правило", async () => {
+                    body.Add(Button("Изменить правило", async () => {
                         string[] modes = ["Whitelist","Blacklist","Schedule"];
                         var choice = await DisplayActionSheetAsync(a.Name,"Отмена",null,modes.Select(ModeName).ToArray());
                         var next = modes.FirstOrDefault(m => ModeName(m) == choice);
@@ -135,11 +171,11 @@ internal sealed class ParentPage : ContentPage {
                     }));
                 }
             }
-            if (!current.CanManage) body.Add(Text("Доступен просмотр. Для изменения правил запустите Parent Link с параметром --manage и включите аудит на ПК.", 14));
+            }
         }
         body.Add(Button("Отключить телефон", async () => {
             if (!await DisplayAlertAsync("Отключить телефон?","Для подключения снова понадобится строка с компьютера.","Отключить","Отмена")) return;
-            SecureStorage.Default.Remove("familyguard-session");
+            computers.Remove(selected ?? state?.Computer ?? ""); await StoreComputers(); SecureStorage.Default.Remove("familyguard-session");
             client.Dispose(); client = null; state = null; status.Text = ""; tab = 0; Render();
         }));
     }

@@ -17,6 +17,9 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <FrameworkReference Include="Microsoft.AspNetCore.App" />
+    <Compile Include="../../parent-shared/Protocol.cs" Link="Parent/Protocol.cs" />
+    <Compile Include="../../parent-link/FamilyGuardPipe.cs" Link="Parent/FamilyGuardPipe.cs" />
     <ProjectReference Include="..\FamilyGuard.Core\FamilyGuard.Core.csproj" />
   </ItemGroup>
 

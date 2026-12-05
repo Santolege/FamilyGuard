@@ -17,10 +17,12 @@
     <AndroidPackageFormats>apk</AndroidPackageFormats>
   </PropertyGroup>
   <ItemGroup>
+    <PackageReference Include="ZXing.Net.Maui.Controls" Version="0.10.4" />
     <PackageReference Include="Microsoft.Maui.Controls" Version="$(MauiVersion)" />
     <Compile Include="../parent-shared/Protocol.cs" Link="Protocol.cs" />
     <MauiIcon Include="Resources/AppIcon/icon.svg" Color="#194A44" />
     <MauiSplashScreen Include="Resources/Splash/shield.svg" Color="#194A44" BaseSize="96,96" />
   </ItemGroup>
 </Project>
+
 

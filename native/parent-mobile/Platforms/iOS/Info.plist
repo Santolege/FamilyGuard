@@ -6,5 +6,6 @@
 <key>XSAppIconAssets</key><string>Assets.xcassets/icon.appiconset</string>
 <key>UILaunchStoryboardName</key><string>MauiSplash</string>
 <key>UISupportedInterfaceOrientations</key><array><string>UIInterfaceOrientationPortrait</string><string>UIInterfaceOrientationLandscapeLeft</string><string>UIInterfaceOrientationLandscapeRight</string></array>
-<key>NSLocalNetworkUsageDescription</key><string>Для подключения к вашему компьютеру FamilyGuard в домашней сети.</string>
+<key>NSCameraUsageDescription</key><string>Для чтения QR-кода FamilyGuard на вашем компьютере.</string><key>NSLocalNetworkUsageDescription</key><string>Для подключения к вашему компьютеру FamilyGuard в домашней сети.</string>
 </dict></plist>
+

@@ -43,7 +43,7 @@ if ($isWin11) {
 
 Write-Host "[2/7] Preparing Windows client binaries..." -ForegroundColor Cyan
 # This service uses fixed names and a fixed ProgramData directory at runtime.
-if ($InstallDir -ne "$env:ProgramFiles\FamilyGuard" -or $DataDir -ne "$env:ProgramData\FamilyGuard" -or $ServiceName -ne "FamilyGuardService") {
+if (([IO.Path]::GetDirectoryName([IO.Path]::GetFullPath($InstallDir)) -ne $env:ProgramFiles -or [IO.Path]::GetFileName($InstallDir) -notmatch '^FamilyGuard(?:-[a-zA-Z0-9_-]+)?$') -or $DataDir -ne "$env:ProgramData\FamilyGuard" -or $ServiceName -ne "FamilyGuardService") {
     throw "Use the standard FamilyGuard service name and dedicated install/data directories."
 }
 if ((Test-Path -LiteralPath $InstallDir) -or (Test-Path -LiteralPath $DataDir) -or (Get-Service $ServiceName -ErrorAction SilentlyContinue)) {
@@ -154,6 +154,7 @@ sc.exe failureflag $ServiceName 1 | Out-Null
 if ($LASTEXITCODE -ne 0) { throw "Service registration failed ($LASTEXITCODE)." }
 
 Write-Host "[7/7] Starting $ServiceName (default mode: AuditOnly)..." -ForegroundColor Cyan
+New-NetFirewallRule -Name "FamilyGuard-Parent-Private" -DisplayName "FamilyGuard: смартфон родителя" -Direction Inbound -Action Allow -Program $serviceExe -Protocol TCP -LocalPort 48761 -Profile Private -RemoteAddress LocalSubnet -ErrorAction Stop | Out-Null
 Start-Service -Name $ServiceName
 Get-Service -Name $ServiceName | Format-Table Name, Status, StartType
 
@@ -168,5 +169,9 @@ $command = '"{0}" -NoProfile -ExecutionPolicy RemoteSigned -File "{1}"' -f $wind
 
 if (Test-Path $launcher) { $command = '"{0}\FamilyGuard.Setup.exe" /uninstall' -f $InstallDir }
 New-ItemProperty $registration -Name UninstallString -Value $command -Force | Out-Null
+$shortcut = (New-Object -ComObject WScript.Shell).CreateShortcut((Join-Path ([Environment]::GetFolderPath("CommonPrograms")) "FamilyGuard.lnk"))
+$shortcut.TargetPath = Join-Path $InstallDir "FamilyGuard.UI.exe"
+$shortcut.WorkingDirectory = $InstallDir
+$shortcut.Save()
 Write-Host "Installation complete! Launch '$InstallDir\FamilyGuard.UI.exe' as Administrator." -ForegroundColor Green
 Write-Host "IMPORTANT: FamilyGuard starts in AuditOnly mode. Verify Event ID 8003 logs before switching to Enforced." -ForegroundColor Yellow
