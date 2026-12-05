@@ -151,7 +151,22 @@ app.MapPost("/v1/change", async (HttpRequest http, CancellationToken ct) => {
         if(state.Mode=="Enforced" && !safeChild)return Results.StatusCode(422);
         if(change.Action=="scan")return Results.Json(FamilyGuardPipe.Project(await ipc.Send("RESCAN_APPS",null,ct),true),ParentJson.Default.ParentState);
         JsonObject result;
-        if (change.Action == "quota" && change.Minutes is >= 15 and <= 1440) {
+        if(change.Action=="add-exe") {
+            var path=change.Id;
+            if(path is null || path.Length>260 || path.Length<7 || !char.IsAsciiLetter(path[0]) || path[1]!=':' || path[2]!='\\' || !path.EndsWith(".exe",StringComparison.OrdinalIgnoreCase))return Results.BadRequest();
+            path=Path.GetFullPath(path);
+            if(new DriveInfo(Path.GetPathRoot(path)!).DriveType!=DriveType.Fixed || !File.Exists(path))return Results.BadRequest();
+            var folder=Path.GetDirectoryName(path)!;
+            foreach(var candidate in new[]{Environment.GetFolderPath(Environment.SpecialFolder.Windows),AppContext.BaseDirectory}) {
+                if(!string.IsNullOrEmpty(candidate) && (folder+Path.DirectorySeparatorChar).StartsWith(Path.TrimEndingDirectorySeparator(candidate)+Path.DirectorySeparatorChar,StringComparison.OrdinalIgnoreCase))return Results.StatusCode(422);
+            }
+            if(raw["apps"]!.AsArray().Any(a=>string.Equals((string?)a?["executablePath"],path,StringComparison.OrdinalIgnoreCase)))return Results.StatusCode(409);
+            var appRule=FamilyGuard.Core.Discovery.InstalledAppScanner.InspectExecutable(path,FamilyGuard.Core.Models.AppRuleMode.Whitelist);
+            if(appRule is null)return Results.BadRequest();
+            var node=JsonSerializer.SerializeToNode(appRule,new JsonSerializerOptions(JsonSerializerDefaults.Web))!.AsObject();
+            node["id"]="manual-"+Guid.NewGuid().ToString("N");
+            result=await ipc.Send("UPSERT_APP",node,ct);
+        } else if (change.Action == "quota" && change.Minutes is >= 15 and <= 1440) {
             var policy = raw["policy"]!.DeepClone();
             policy["dailyGamingQuotaMinutes"] = change.Minutes.Value;
             result = await ipc.Send("SAVE_POLICY", policy, ct);
@@ -159,6 +174,12 @@ app.MapPost("/v1/change", async (HttpRequest http, CancellationToken ct) => {
             if (!safeChild) return Results.StatusCode(422);
             var rule = raw["apps"]!.AsArray().FirstOrDefault(a => (string?)a!["id"] == change.Id);
             if (rule is null || (string?)rule["ruleMode"] != change.PreviousMode) return Results.StatusCode(409);
+            if(change.Schedule is { } days) {
+                if(change.Mode!="Schedule" || days.Length!=7 || days.Any(d=>d is null || d.DayOfWeek is <0 or >6 ||
+                    d.AllowedWindows is null || d.AllowedWindows.Length>8 || d.AllowedWindows.Any(w=>w is null || w.StartMin<0 || w.EndMin>1440 || w.StartMin>=w.EndMin))
+                    || days.Select(d=>d.DayOfWeek).Distinct().Count()!=7)return Results.BadRequest();
+                rule["customSchedule"]=JsonSerializer.SerializeToNode(days,new JsonSerializerOptions(JsonSerializerDefaults.Web));
+            }
             rule["ruleMode"] = change.Mode;
             result = await ipc.Send("UPSERT_APP", rule, ct);
         } else return Results.BadRequest();
@@ -168,3 +189,4 @@ app.MapPost("/v1/change", async (HttpRequest http, CancellationToken ct) => {
 });
     }
 }
+

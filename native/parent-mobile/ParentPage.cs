@@ -165,9 +165,19 @@ internal sealed class ParentPage : ContentPage {
                     status.Text=added>0?$"Добавлено приложений: {added}":"Новых приложений в папках поиска не найдено.";
                     Render();
                 }));
+                body.Add(Button("Добавить программу по пути",async ()=>{
+                    var path=await DisplayPromptAsync("Программа на ПК","Укажите полный путь к EXE. Его можно скопировать из свойств ярлыка на ПК.","Добавить","Отмена",maxLength:260);
+                    if(!string.IsNullOrWhiteSpace(path))await Apply(new("add-exe",path.Trim().Trim('"'),null,null,null,current.Version));
+                }));
                 foreach (var group in current.Apps.GroupBy(a=>a.Mode)) { body.Add(Text(group.Key=="Whitelist"?"Белый список":group.Key=="Blacklist"?"Чёрный список":ModeName(group.Key),20,true)); foreach (var a in group) {
                     body.Add(Text(a.Name, 17, true));
                     body.Add(Text(ModeName(a.Mode), 15));
+                    body.Add(Button("Расписание по дням",async ()=>{
+                        var editor=new SchedulePage(a.Schedule);
+                        await Navigation.PushModalAsync(editor);
+                        var schedule=await editor.Result;
+                        if(schedule!=null)await Apply(new("rule",a.Id,"Schedule",a.Mode,null,current.Version,schedule));
+                    }));
                     body.Add(Button("Изменить правило", async () => {
                         string[] modes = ["Whitelist","Blacklist","Schedule"];
                         var choice = await DisplayActionSheetAsync(a.Name,"Отмена",null,modes.Select(ModeName).ToArray());
@@ -197,3 +207,4 @@ internal sealed class ParentPage : ContentPage {
         "Schedule" => "По расписанию", "AutomationMonitored" => "Наблюдение", _ => mode
     };
 }
+

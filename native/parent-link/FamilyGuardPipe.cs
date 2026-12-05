@@ -1,3 +1,4 @@
+using System.Text.Json;
 using System.IO.Pipes;
 using System.Security.Principal;
 using System.Text;
@@ -28,7 +29,7 @@ internal sealed class FamilyGuardPipe {
         var policy = raw["policy"]!;
         var health = raw["health"]!;
         var apps = raw["apps"]!.AsArray().Select(a => new ParentApp((string)a!["id"]!,
-            (string)a["name"]!, (string)a["ruleMode"]!)).ToArray();
+            (string)a["name"]!, (string)a["ruleMode"]!, a["customSchedule"]?.Deserialize<ParentDay[]>(new JsonSerializerOptions(JsonSerializerDefaults.Web)))).ToArray();
         var events = raw["recentEvents"]!.AsArray().Take(30).Select(e => new ParentEvent(
             e!["occurredAt"]!.GetValue<DateTimeOffset>(), (string)e["targetName"]!,
             (string)e["decision"]!, (string)e["reasonCode"]!)).ToArray();
@@ -39,4 +40,5 @@ internal sealed class FamilyGuardPipe {
             (int)policy["dailyGamingQuotaMinutes"]!, (int)policy["version"]!, apps, events);
     }
 }
+
 
